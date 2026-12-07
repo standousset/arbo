@@ -1,0 +1,1570 @@
+import AppKit
+
+/// Size of the text in the tree. Icons, indentation and line height follow it.
+enum TextSize {
+    static let normal: CGFloat = 13
+    static let range: ClosedRange<CGFloat> = 11...19
+    static var points: CGFloat = {
+        let saved = CGFloat(UserDefaults.standard.double(forKey: "textSize"))
+        return range.contains(saved) ? saved : normal
+    }()
+    static var scale: CGFloat { points / normal }
+}
+
+private extension Int {
+    /// Number with a full space between digit groups. The system uses a narrow one in some languages (French).
+    var grouped: String { formatted().replacingOccurrences(of: "\u{202F}", with: "\u{00A0}") }
+}
+
+private var indentStep: CGFloat { (16 * TextSize.scale).rounded() }
+
+/// A letter "A" as a button image.
+private func letterImage(_ points: CGFloat) -> NSImage {
+    let text = NSAttributedString(string: "A", attributes: [.font: NSFont.systemFont(ofSize: points)])
+    let size = text.size()
+    let image = NSImage(size: NSSize(width: ceil(size.width), height: ceil(size.height)), flipped: false) { _ in
+        text.draw(at: .zero)
+        return true
+    }
+    image.isTemplate = true
+    return image
+}
+
+enum Symbols {
+    static func make(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: weight))
+    }
+    static let chevronRight = make("chevron.right", size: 9, weight: .bold)
+    static let chevronDown = make("chevron.down", size: 9, weight: .bold)
+    static let folder = make("folder.fill", size: 13)
+    static let hiddenFolder = make("folder", size: 13)
+    static let file = make("document.fill", size: 13)
+    static let hiddenFile = make("document", size: 13)
+    static let deniedFolder = make("hand.raised.fill", size: 13)
+    static let unexploredFolder = make("questionmark.folder.fill", size: 13)
+    static let collapse = make("rectangle.compress.vertical", size: 12, weight: .medium)
+    static let eye = make("eye", size: 12, weight: .medium)
+    static let eyeSlash = make("eye.slash", size: 12, weight: .medium)
+    static let noMatch = make("magnifyingglass", size: 40, weight: .light)
+    // Orange badge on a blue folder
+    static let partialDisk = badged("externaldrive.fill.badge.questionmark")   // no internal drive has this badge
+    static let partialFolder = badged("folder.fill.badge.questionmark")
+    static let partialHiddenFolder = badged("folder.badge.questionmark")
+    static func badged(_ name: String) -> NSImage? {
+        make(name, size: 13)?.withSymbolConfiguration(.init(paletteColors: [.systemOrange, .systemBlue]))
+    }
+    static let lock = make("lock.fill", size: 12)
+    static let deniedSmall = make("hand.raised.fill", size: 9, weight: .semibold)
+    static let scanAll = make("arrow.down.circle", size: 12, weight: .medium)
+    static let stop = make("stop.circle", size: 12, weight: .medium)
+    static let refresh = make("arrow.clockwise", size: 12, weight: .medium)
+    static let disk = make("internaldrive.fill", size: 13)
+}
+
+final class Cell: NSTableCellView {
+    let chevron = NSImageView()
+    let icon = NSImageView()
+    let spinner = NSProgressIndicator()   // takes the place of the icon while the folder is read
+    let label = NSTextField(labelWithString: "")
+    var depth = 0 { didSet { needsLayout = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        chevron.contentTintColor = .secondaryLabelColor
+        label.font = .systemFont(ofSize: 13)
+        label.lineBreakMode = .byTruncatingMiddle
+        addSubview(chevron)
+        addSubview(icon)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        addSubview(spinner)
+        addSubview(label)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let k = TextSize.scale
+        let x = 6 + CGFloat(depth) * indentStep
+        let line = ceil(label.intrinsicContentSize.height)
+        chevron.frame = NSRect(x: x, y: (bounds.height - 12 * k) / 2, width: 12 * k, height: 12 * k)
+        icon.frame = NSRect(x: x + 16 * k, y: (bounds.height - 16 * k) / 2, width: 16 * k, height: 16 * k)
+        spinner.frame = icon.frame
+        label.frame = NSRect(x: x + 38 * k, y: (bounds.height - line) / 2, width: max(0, bounds.width - x - 38 * k), height: line)
+    }
+}
+
+/// Cell of the "Number of files" and "Size" columns.
+final class CountCell: NSTableCellView {
+    let chevron = NSImageView()
+    let total = NSTextField(labelWithString: "")
+    var depth = 0 { didSet { needsLayout = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        total.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        total.textColor = .secondaryLabelColor
+        chevron.contentTintColor = .secondaryLabelColor
+        addSubview(chevron)
+        addSubview(total)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        // Same indentation as the name. In a narrow column, deep numbers stop at the right edge.
+        let width = ceil(total.intrinsicContentSize.width)
+        let k = TextSize.scale
+        let line = ceil(total.intrinsicContentSize.height)
+        let x = max(0, min(6 + CGFloat(depth) * indentStep, bounds.width - width - 20 * k))
+        chevron.frame = NSRect(x: x, y: (bounds.height - 12 * k) / 2, width: 12 * k, height: 12 * k)
+        total.frame = NSRect(x: x + 16 * k, y: (bounds.height - line) / 2, width: max(0, bounds.width - x - 16 * k), height: line)
+    }
+}
+
+/// The selected line takes the color of its folder status. Without keyboard focus it stays gray.
+final class StatusRowView: NSTableRowView {
+    var accent = NSColor.selectedContentBackgroundColor
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard isEmphasized else { return super.drawSelection(in: dirtyRect) }
+        accent.setFill()
+        bounds.fill()
+    }
+}
+
+final class TreeTable: NSTableView {
+    var onArrow: ((Int) -> Bool)?
+    var onReturn: (() -> Void)?
+    var onMove: ((Int) -> Bool)?
+    var onReload: (() -> Void)?
+    var onScrollToRow: ((Int) -> Void)?
+
+    override func reloadData() {
+        super.reloadData()
+        onReload?()
+    }
+
+    override func scrollRowToVisible(_ row: Int) {
+        super.scrollRowToVisible(row)
+        onScrollToRow?(row)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 125: if onMove?(1) == true { return }     // down
+        case 126: if onMove?(-1) == true { return }    // up
+        case 123: if onArrow?(-1) == true { return }   // left
+        case 124: if onArrow?(1) == true { return }    // right
+        case 36: onReturn?(); return                   // return
+        default: break
+        }
+        super.keyDown(with: event)
+    }
+}
+
+/// A small rounded label. It is a button so that the blocked-folder pills can be clicked.
+final class PillButton: NSButton {
+    var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
+    var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: super.intrinsicContentSize.width + 16, height: 20)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { passthrough ? nil : super.hitTest(point) }
+
+    /// `text` nil hides the pill. `color` nil gives the quiet gray style.
+    func set(_ text: String?, _ color: NSColor?, symbol: NSImage? = nil, tint: NSColor = .white) {
+        isHidden = text == nil
+        image = symbol
+        imagePosition = symbol == nil ? .noImage : .imageLeading
+        imageHugsTitle = true
+        contentTintColor = tint
+        fill = color?.withAlphaComponent(0.9) ?? NSColor.quaternaryLabelColor
+        attributedTitle = NSAttributedString(string: text ?? "", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: color == nil ? NSColor.secondaryLabelColor : NSColor.white,
+        ])
+        invalidateIntrinsicContentSize()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        super.draw(dirtyRect)
+    }
+}
+
+final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate {
+    let window: NSWindow
+    let field = NSSearchField()
+    let caseButton = NSButton(title: "Aa", target: nil, action: nil)   // match case on / off
+    var caseSensitive = false
+    let wordButton = NSButton(title: "ab", target: nil, action: nil)   // whole word on / off
+    var wholeWord = false
+    let kindControl = NSSegmentedControl(images: [Symbols.folder ?? NSImage(), Symbols.file ?? NSImage()],
+                                         trackingMode: .selectAny, target: nil, action: nil)   // results: folders, files
+    var lastKinds = [true, true]
+    let sizeMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    let filesMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let sizeChoices: [(String, Int64)] = [("Any size", 0), ("> 10 MB", 10_000_000), ("> 100 MB", 100_000_000),
+                                                 ("> 1 GB", 1_000_000_000), ("> 10 GB", 10_000_000_000)]
+    static let filesChoices: [(String, Int)] = [("Any files", 0), ("> 100 files", 101), ("> 1 000 files", 1001),
+                                                ("> 10 000 files", 10001), ("Empty folders", -1)]
+    var limits: Limits {
+        let files = Controller.filesChoices[max(0, filesMenu.indexOfSelectedItem)].1
+        return Limits(minSize: Controller.sizeChoices[max(0, sizeMenu.indexOfSelectedItem)].1,
+                      minFiles: max(0, files), emptyFolders: files < 0)
+    }
+    /// true: only folders in the results. false: only files. nil: both.
+    var onlyFolders: Bool? { lastKinds == [true, true] ? nil : lastKinds[0] }
+    let hiddenButton = NSButton(title: "", target: nil, action: nil)   // show hidden items on / off
+    var showHidden = UserDefaults.standard.object(forKey: "showHidden") as? Bool ?? true
+    var activeLimits = Limits()   // limits of the results on screen (for the highlight)
+    var activeWord = false   // word mode of the results on screen (for the highlight)
+    var activeCase = false   // case mode of the results on screen (for the highlight)
+    let table = TreeTable()
+    let sizeControl = NSSegmentedControl(images: [letterImage(11), letterImage(16)], trackingMode: .momentary,
+                                         target: nil, action: nil)
+    let scroll = NSScrollView()
+    let emptyView = NSView()                                    // replaces the tree when nothing matches
+    let emptyTitle = NSTextField(labelWithString: "")
+    let emptyNote = NSTextField(wrappingLabelWithString: "")    // what the search did not look at
+    let emptyActions = NSStackView()                            // ways to get results
+    let scanView = NSView()                       // shown over the tree while scanning
+    let spinner = NSProgressIndicator()
+    let titleLabel = NSTextField(labelWithString: "Scanning your home folder")   // the rest of the disk is read on demand
+    let counterLabel = NSTextField(labelWithString: "0")       // items found so far
+    let folderLabel = NSTextField(labelWithString: " ")        // folder being read
+    let hintLabel = NSTextField(labelWithString: "If macOS asks for access to a folder, answer it.")
+
+    // Status pills (bottom bar)
+    let statePill = Controller.makePill()
+    let itemsPill = Controller.makePill()
+    let matchesPill = Controller.makePill()
+    let macPill = Controller.makePill()     // folders blocked by macOS
+    let adminPill = Controller.makePill()   // folders blocked by file permissions
+    var deniedFilter: Bool?                 // not nil: show only blocked folders (true: macOS, false: permissions)
+
+    static func makePill() -> PillButton {
+        let b = PillButton(title: "", target: nil, action: nil)
+        b.isBordered = false
+        b.setContentHuggingPriority(.required, for: .horizontal)
+        return b
+    }
+
+    func setPill(_ pill: NSButton, _ text: String?, _ color: NSColor? = nil, symbol: NSImage? = nil) {
+        (pill as? PillButton)?.set(text, color, symbol: symbol)
+    }
+
+    // Search results: total, and the end of the pill text. nil when no search is active.
+    var matchInfo: (total: Int, label: String)?
+    var matchRows: [Int] = []    // row numbers of the matching lines, sorted
+    let pathButton = NSButton(title: "", target: nil, action: nil)
+
+    /// The items of the Scan button, according to what can be done now.
+    func updateScanAll() {
+        let items = scanAllButton.itemArray   // title, Refresh, line, rest of home, rest of disk
+        stopButton.isHidden = batchCancel == nil
+        scanAllButton.isHidden = batchCancel != nil
+        guard let ix = index, batchCancel == nil, !stopping, items.count == 5 else { scanAllButton.isEnabled = false; return }
+        items[1].isEnabled = exploring.isEmpty   // a refresh now would read a folder a second time
+        items[3].isEnabled = !ix.unread(below: ix.homeNode).isEmpty
+        items[4].isEnabled = !ix.unread(below: 0).isEmpty
+        scanAllButton.isEnabled = items[1].isEnabled || items[3].isEnabled || items[4].isEnabled
+    }
+
+    func updatePills() {
+        updateScanAll()
+        guard let ix = index else {
+            setPill(statePill, "Scanning…", .systemOrange)
+            setPill(itemsPill, nil); setPill(matchesPill, nil); setPill(macPill, nil); setPill(adminPill, nil)
+            return
+        }
+        if exploring.isEmpty {
+            setPill(statePill, "Ready", .systemGreen)
+        } else {
+            setPill(statePill, "Scanning…", .systemOrange)
+        }
+        setPill(itemsPill, "\(ix.count.grouped) items")
+        setPill(matchesPill, matchPillText(), .systemBlue)
+        setDeniedPill(macPill, mac: true, count: ix.macBlockedCount)
+        setDeniedPill(adminPill, mac: false, count: ix.deniedCount - ix.macBlockedCount)
+    }
+
+    /// Same hand and color as the rows. Filled when its filter is on.
+    private func setDeniedPill(_ pill: PillButton, mac: Bool, count: Int) {
+        let on = deniedFilter == mac
+        let color: NSColor = mac ? .systemRed : .systemGray
+        let label = mac ? "blocked by macOS" : count == 1 ? "needs administrator" : "need administrator"
+        pill.set(count == 0 && !on ? nil : "\(count.grouped) \(label)" + (on ? " ✕" : ""), on ? color : nil,
+                 symbol: Symbols.deniedSmall, tint: on ? .white : color)
+    }
+
+    /// "12 / 3,598 matches · 41 ms": position of the selected match, total, time.
+    func matchPillText() -> String? {
+        guard deniedFilter == nil, let m = matchInfo else { return nil }   // the filter pill has the count
+        let i = lowerBound(table.selectedRow)
+        if i < matchRows.count, matchRows[i] == table.selectedRow {
+            return "\((i + 1).grouped) / \(matchRows.count.grouped) \(m.label)"
+        }
+        return "\(m.total.grouped) \(m.label)"
+    }
+
+    func lowerBoundIndex(_ row: Int) -> Int { lowerBound(row) }
+
+    /// First index in `matchRows` whose row number is >= `row`.
+    private func lowerBound(_ row: Int) -> Int {
+        var lo = 0, hi = matchRows.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if matchRows[mid] < row { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    func setPath(_ text: String?) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .left
+        style.lineBreakMode = .byTruncatingMiddle
+        pathButton.attributedTitle = NSAttributedString(string: text ?? "", attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: style,
+        ])
+    }
+
+    /// Full path of the selected line, in the bottom bar.
+    func refreshPathBar() {
+        guard let ix = index else { setPath(nil); return }
+        let row = table.selectedRow
+        guard row >= 0, row < rows.count else { setPath(nil); return }
+        setPath((ix.path(of: rows[row].node) as NSString).abbreviatingWithTildeInPath)
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        refreshPathBar()
+        if matchInfo != nil { setPill(matchesPill, matchPillText(), .systemBlue) }
+    }
+
+    @objc func toggleDenied(_ sender: NSButton) {
+        let mac = sender === macPill
+        deniedFilter = deniedFilter == mac ? nil : mac
+        sizeMenu.selectItem(at: 0)
+        filesMenu.selectItem(at: 0)
+        refresh()
+    }
+
+    var index: Index?
+    var explored = Set<String>()   // paths of the on-request folders that the user opened
+    var exploring = Set<Int32>()
+    var generation = 0             // a new scan makes older results useless
+    var batch: [String] = []       // folders still to read, by "Scan All" or after a "Rescan"
+    var batchTotal = 0
+    var batchCancel: CancelFlag?   // not nil while the batch runs
+    var batchNode: Int32?          // folder that the batch reads now
+    var stopping = false           // a stopped folder is still being read
+    let stopButton = NSButton(title: "Stop Scan", target: nil, action: nil)   // replaces "Scan All" during a scan
+    let scanAllButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    var rows: [Row] = []
+    let sticky = StickyView()
+    var browsing = false           // ↑↓ were used after the last typing: ←→ act on the tree, not on the text
+    var parentRows: [Int]?         // row of the parent folder of each row, nil after a change of the rows
+    let legendButton = NSButton(title: "", target: nil, action: nil)
+    let legend = legendPanel()
+    var legendMonitor: Any?
+    var expanded = Set<Int32>()
+    var activeVis: [UInt8]?        // marks of the current results, nil in the plain tree
+    var toggled = Set<Int32>()     // folders opened or closed by hand in the results
+    var order = Order.name
+    var activeQuery = ""
+    var pending: DispatchWorkItem?
+    let queue = DispatchQueue(label: "ls.search", qos: .userInteractive)
+    let minQueryLength = 2
+
+    override init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 640),
+                          styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.title = "ls"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("ls.main")
+
+        let content = window.contentView!
+        let w = content.bounds.width, h = content.bounds.height
+
+        // Header, two lines: status and view controls, then the search field with its options.
+        let caseWidth: CGFloat = 40
+        caseButton.setButtonType(.pushOnPushOff)
+        caseButton.bezelStyle = .rounded
+        caseButton.attributedTitle = NSAttributedString(string: "Aa", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+        caseButton.toolTip = "Match case (off: capital and small letters are the same)"
+        caseButton.target = self
+        caseButton.action = #selector(toggleCase)
+        caseButton.frame = NSRect(x: w - 12 - 3 * caseWidth - 12, y: h - 68, width: caseWidth, height: 24)
+        caseButton.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(caseButton)
+        wordButton.setButtonType(.pushOnPushOff)
+        wordButton.bezelStyle = .rounded
+        wordButton.attributedTitle = NSAttributedString(string: "ab", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ])
+        wordButton.toolTip = "Whole word (a word ends at a space, dot, dash or underscore)"
+        wordButton.target = self
+        wordButton.action = #selector(toggleWord)
+        wordButton.frame = caseButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
+        wordButton.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(wordButton)
+        let collapse = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
+        collapse.bezelStyle = .rounded
+        collapse.toolTip = "Collapse all folders (⌥⌘←)"
+        collapse.frame = wordButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
+        collapse.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(collapse)
+        hiddenButton.setButtonType(.pushOnPushOff)
+        hiddenButton.bezelStyle = .rounded
+        hiddenButton.state = showHidden ? .on : .off
+        hiddenButton.image = showHidden ? Symbols.eye : Symbols.eyeSlash
+        hiddenButton.toolTip = "Show hidden files and folders (⇧⌘.)"
+        hiddenButton.target = self
+        hiddenButton.action = #selector(toggleHidden)
+        let allWidth: CGFloat = 100
+        scanAllButton.frame = NSRect(x: w - 12 - allWidth, y: h - 34, width: allWidth, height: 24)
+        scanAllButton.autoresizingMask = [.minXMargin, .minYMargin]
+        scanAllButton.autoenablesItems = false
+        scanAllButton.addItem(withTitle: "Scan")   // title of a pull-down button
+        scanAllButton.item(at: 0)?.image = Symbols.refresh
+        func scanItem(_ title: String, _ action: Selector, _ key: String = "") {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            scanAllButton.menu?.addItem(item)
+        }
+        scanItem("Refresh", #selector(rescan), "r")
+        scanAllButton.menu?.addItem(.separator())
+        scanItem("Read the Rest of ~", #selector(scanAllHome))
+        scanItem("Read the Rest of the Disk", #selector(scanAllDisk))
+        scanAllButton.toolTip = "Refresh: read again all that is read (⌘R). Read the rest: the folders with an orange icon."
+        scanAllButton.isEnabled = false
+        content.addSubview(scanAllButton)
+        stopButton.bezelStyle = .rounded
+        stopButton.image = Symbols.stop
+        stopButton.imagePosition = .imageLeading
+        stopButton.toolTip = "Stop the scan. The folders already read stay."
+        stopButton.target = self
+        stopButton.action = #selector(stopScanAll)
+        stopButton.frame = scanAllButton.frame
+        stopButton.autoresizingMask = scanAllButton.autoresizingMask
+        stopButton.isHidden = true
+        content.addSubview(stopButton)
+        hiddenButton.frame = NSRect(x: scanAllButton.frame.minX - 6 - caseWidth, y: h - 34, width: caseWidth, height: 24)
+        hiddenButton.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(hiddenButton)
+        sizeControl.setToolTip("Smaller text (⌘-)", forSegment: 0)
+        sizeControl.setToolTip("Larger text (⌘+)", forSegment: 1)
+        sizeControl.target = self
+        sizeControl.action = #selector(sizeClicked)
+        sizeControl.frame = NSRect(x: hiddenButton.frame.minX - 8 - 76, y: h - 34, width: 76, height: 24)
+        sizeControl.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(sizeControl)
+        field.frame = NSRect(x: 12, y: h - 72, width: w - 24 - 3 * (caseWidth + 6) - 310, height: 32)
+        field.autoresizingMask = [.width, .minYMargin]
+        field.placeholderString = "Filter by name"
+        field.font = .systemFont(ofSize: 15)
+        field.focusRingType = .none
+        field.delegate = self
+        field.target = self
+        field.action = #selector(queryChanged)
+        field.sendsSearchStringImmediately = true
+        content.addSubview(field)
+        for (i, tip) in ["Folders in the results", "Files in the results"].enumerated() {
+            kindControl.setSelected(true, forSegment: i)
+            kindControl.setToolTip(tip, forSegment: i)
+        }
+        kindControl.target = self
+        kindControl.action = #selector(kindClicked)
+        kindControl.frame = NSRect(x: caseButton.frame.minX - 6 - 70, y: caseButton.frame.minY, width: 70, height: 24)
+        kindControl.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(kindControl)
+        var right = kindControl.frame.minX - 6
+        for (menu, titles, width, tip) in [
+            (filesMenu, Controller.filesChoices.map { $0.0 }, CGFloat(124), "Folders by number of files, at all levels"),
+            (sizeMenu, Controller.sizeChoices.map { $0.0 }, CGFloat(98), "Files and folders by size on disk")] {
+            menu.addItems(withTitles: titles)
+            menu.toolTip = tip
+            menu.target = self
+            menu.action = #selector(limitsChanged)
+            menu.frame = NSRect(x: right - width, y: caseButton.frame.minY, width: width, height: 24)
+            menu.autoresizingMask = [.minXMargin, .minYMargin]
+            content.addSubview(menu)
+            right -= width + 6
+        }
+        let topLine = NSBox(frame: NSRect(x: 0, y: h - 80, width: w, height: 1))
+        topLine.boxType = .separator
+        topLine.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(topLine)
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        column.title = "Name"
+        column.minWidth = 220
+        column.sortDescriptorPrototype = NSSortDescriptor(key: "name", ascending: true)
+        let files = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("files"))
+        files.title = "Number of files"
+        files.width = 160
+        files.minWidth = 60
+        files.maxWidth = 400
+        files.sortDescriptorPrototype = NSSortDescriptor(key: "files", ascending: false)   // first click: most files
+        table.addTableColumn(column)
+        table.addTableColumn(files)
+        let sizes = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("size"))
+        sizes.title = "Size"
+        sizes.width = 160
+        sizes.minWidth = 70
+        sizes.maxWidth = 400
+        sizes.headerToolTip = "Space used on disk. A folder also includes its node_modules and .git."
+        sizes.sortDescriptorPrototype = NSSortDescriptor(key: "size", ascending: false)   // first click: largest
+        table.addTableColumn(sizes)
+        files.headerToolTip = "Files in this folder, at all levels"
+        table.allowsColumnReordering = false
+        table.usesAlternatingRowBackgroundColors = true
+        table.rowHeight = (TextSize.points * 1.55).rounded()
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.style = .plain
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.action = #selector(clicked)
+        table.doubleAction = #selector(reveal)
+        let rowMenu = NSMenu()
+        rowMenu.delegate = self   // filled on each right-click
+        table.menu = rowMenu
+
+        column.width = w - 320
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.autosaveName = "tree3"          // remember the column widths and the sort order
+        table.autosaveTableColumns = true
+        order = Controller.order(for: table.sortDescriptors.first)
+
+        // Same side margins as the header. The right margin holds the scroll bar, next to the columns.
+        scroll.frame = NSRect(x: 12, y: 28, width: w - 12, height: h - 28 - 80)
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 12)
+        scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -12)
+        scroll.autoresizingMask = [.width, .height]
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        content.addSubview(scroll)
+
+        table.onArrow = { [weak self] in self?.arrow($0) ?? false }
+        table.onReturn = { [weak self] in self?.reveal() }
+        table.onMove = { [weak self] d in
+            guard let self, self.matchInfo != nil else { return false }   // plain tree: normal row by row
+            self.move(d)
+            return true
+        }
+
+        content.addSubview(sticky, positioned: .above, relativeTo: scroll)
+        sticky.isHidden = true
+        sticky.onClick = { [weak self] in self?.showParent($0) }
+        table.onReload = { [weak self] in
+            self?.parentRows = nil
+            self?.sticky.lines = []
+            DispatchQueue.main.async { self?.updateSticky(force: true) }
+        }
+        table.onScrollToRow = { [weak self] in self?.uncover($0) }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scroll.contentView.postsFrameChangedNotifications = true
+        for (name, object) in [(NSView.boundsDidChangeNotification, scroll.contentView as NSView),
+                               (NSView.frameDidChangeNotification, scroll.contentView),
+                               (NSTableView.columnDidResizeNotification, table)] {
+            NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
+                self?.updateSticky(force: note.name != NSView.boundsDidChangeNotification)
+            }
+        }
+
+        emptyView.frame = scroll.frame
+        emptyView.autoresizingMask = [.width, .height]
+        emptyView.isHidden = true
+        let glass = NSImageView(image: Symbols.noMatch ?? NSImage())
+        glass.contentTintColor = .tertiaryLabelColor
+        emptyTitle.font = .systemFont(ofSize: 17, weight: .semibold)
+        emptyTitle.lineBreakMode = .byTruncatingMiddle
+        emptyTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        emptyNote.font = .systemFont(ofSize: 12)
+        emptyNote.textColor = .secondaryLabelColor
+        emptyNote.alignment = .center
+        emptyActions.orientation = .vertical
+        emptyActions.spacing = 8
+        let message = NSStackView(views: [glass, emptyTitle, emptyNote, emptyActions])
+        message.orientation = .vertical
+        message.alignment = .centerX
+        message.spacing = 8
+        message.setCustomSpacing(16, after: glass)
+        message.setCustomSpacing(20, after: emptyNote)
+        message.translatesAutoresizingMaskIntoConstraints = false
+        emptyView.addSubview(message)
+        NSLayoutConstraint.activate([
+            message.centerXAnchor.constraint(equalTo: emptyView.centerXAnchor),
+            message.centerYAnchor.constraint(equalTo: emptyView.centerYAnchor, constant: -40),
+            message.widthAnchor.constraint(lessThanOrEqualTo: emptyView.widthAnchor, constant: -40),
+            emptyNote.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+        ])
+        content.addSubview(emptyView, positioned: .above, relativeTo: scroll)
+
+        scanView.frame = scroll.frame
+        scanView.autoresizingMask = [.width, .height]
+        spinner.style = .spinning
+        spinner.isIndeterminate = true
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        counterLabel.font = .monospacedDigitSystemFont(ofSize: 40, weight: .semibold)
+        folderLabel.font = .systemFont(ofSize: 12)
+        folderLabel.textColor = .secondaryLabelColor
+        hintLabel.font = .systemFont(ofSize: 11)
+        hintLabel.textColor = .tertiaryLabelColor
+        for l in [titleLabel, counterLabel, folderLabel, hintLabel] {
+            l.alignment = .center
+            l.lineBreakMode = .byTruncatingMiddle
+        }
+        folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        // One block, centered in the window.
+        let block = NSStackView(views: [spinner, titleLabel, counterLabel, folderLabel, hintLabel])
+        block.orientation = .vertical
+        block.alignment = .centerX
+        block.spacing = 6
+        block.setCustomSpacing(16, after: spinner)
+        block.setCustomSpacing(16, after: counterLabel)
+        block.setCustomSpacing(20, after: folderLabel)
+        block.translatesAutoresizingMaskIntoConstraints = false
+        scanView.addSubview(block)
+        NSLayoutConstraint.activate([
+            block.centerXAnchor.constraint(equalTo: scanView.centerXAnchor),
+            block.centerYAnchor.constraint(equalTo: scanView.centerYAnchor, constant: -20),
+            block.widthAnchor.constraint(lessThanOrEqualTo: scanView.widthAnchor, constant: -40),
+            folderLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            spinner.widthAnchor.constraint(equalToConstant: 32),
+            spinner.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        content.addSubview(scanView, positioned: .above, relativeTo: scroll)
+
+        for pill in [macPill, adminPill] {
+            pill.target = self
+            pill.action = #selector(toggleDenied(_:))
+        }
+        // Status pills: first line of the header.
+        let bar = NSStackView(views: [statePill, itemsPill, matchesPill, macPill, adminPill])
+        bar.orientation = .horizontal
+        bar.spacing = 6
+        bar.alignment = .centerY
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(bar)
+        NSLayoutConstraint.activate([   // same line as the Scan button, at all window sizes
+            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            bar.centerYAnchor.constraint(equalTo: scanAllButton.centerYAnchor),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: sizeControl.leadingAnchor, constant: -8),
+        ])
+
+        // Bottom bar: path of the selected line on the left (click to copy), key hints on the right.
+        let keysWidth: CGFloat = 250
+        pathButton.isBordered = false
+        pathButton.alignment = .left
+        pathButton.lineBreakMode = .byTruncatingMiddle
+        pathButton.toolTip = "Click to copy the full path"
+        pathButton.target = self
+        pathButton.action = #selector(copyPath)
+        pathButton.frame = NSRect(x: 12, y: 5, width: w - 60 - keysWidth, height: 18)
+        pathButton.autoresizingMask = [.width, .maxYMargin]
+        content.addSubview(pathButton)
+        window.minSize = NSSize(width: 760, height: 320)
+        let bottomLine = NSBox(frame: NSRect(x: 0, y: 27, width: w, height: 1))
+        bottomLine.boxType = .separator
+        bottomLine.autoresizingMask = [.width, .maxYMargin]
+        content.addSubview(bottomLine)
+        let keys = NSTextField(labelWithString: "↑↓ move   ←→ open   ⏎ Finder   ⌘C copy")
+        keys.font = .systemFont(ofSize: 11)
+        keys.textColor = .tertiaryLabelColor
+        keys.alignment = .right
+        keys.frame = NSRect(x: w - 36 - keysWidth, y: 6, width: keysWidth, height: 15)
+        keys.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(keys)
+        legendButton.image = NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: "Legend")
+        legendButton.imagePosition = .imageOnly
+        legendButton.isBordered = false
+        legendButton.contentTintColor = .secondaryLabelColor
+        legendButton.toolTip = "What the icons mean"
+        legendButton.target = self
+        legendButton.action = #selector(toggleLegend)
+        legendButton.frame = NSRect(x: w - 30, y: 5, width: 18, height: 18)
+        legendButton.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(legendButton)
+        legend.isHidden = true
+        let size = legend.frame.size
+        legend.frame = NSRect(x: w - 12 - size.width, y: 32, width: size.width, height: size.height)
+        legend.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(legend)   // last view: above all the others
+        updatePills()
+    }
+
+    /// Show or hide the legend. A click elsewhere or the Escape key closes it.
+    @objc func toggleLegend() {
+        if let monitor = legendMonitor { NSEvent.removeMonitor(monitor); legendMonitor = nil }
+        legend.isHidden.toggle()
+        guard !legend.isHidden else { return }
+        legendMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                guard event.keyCode == 53 else { return event }   // Escape
+                self.toggleLegend()
+                return nil
+            }
+            let inside: (NSView) -> Bool = { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) }
+            if !inside(self.legend) && !inside(self.legendButton) { self.toggleLegend() }
+            return event
+        }
+    }
+
+    // MARK: Sticky parent folders
+
+    /// Rows of the parent folders of a row, the top one first.
+    private func parents(of row: Int) -> [Int] {
+        if parentRows == nil {
+            var result = [Int](repeating: -1, count: rows.count)
+            var open: [Int] = []   // folders above the current line, one for each level
+            for (i, r) in rows.enumerated() {
+                open.removeLast(max(0, open.count - Int(r.depth)))
+                result[i] = open.last ?? -1
+                open.append(i)
+            }
+            parentRows = result
+        }
+        var chain: [Int] = []
+        var p = parentRows![row]
+        while p >= 0 { chain.append(p); p = parentRows![p] }
+        return chain.reversed()
+    }
+
+    /// All the parents of a row. In a very deep folder they take at most half of the tree: the top ones go.
+    private func stickyLines(_ row: Int) -> [Int] {
+        parents(of: row).suffix(max(1, Int(scroll.contentView.bounds.height / table.rowHeight / 2)))
+    }
+
+    /// Y position, in the table, of the first point below the column titles.
+    private var treeTop: CGFloat? {
+        guard let header = table.headerView, let content = window.contentView else { return nil }
+        let y = header.convert(header.bounds, to: content).minY
+        return table.convert(NSPoint(x: 0, y: y), from: content).y
+    }
+
+    func updateSticky(force: Bool = false) {
+        var lines: [Int] = []
+        if !scroll.isHidden, !rows.isEmpty, let top = treeTop {
+            // The parents of the line that ends one line below the sticky rows. So a folder is fixed as
+            // soon as it starts to go under them.
+            var under = 0
+            while true {
+                let row = table.row(at: NSPoint(x: 1, y: top + CGFloat(under + 1) * table.rowHeight - 0.5))
+                guard row >= 0 else { break }
+                lines = stickyLines(row)
+                if lines.count <= under { break }
+                under += 1
+            }
+        }
+        guard force || lines != sticky.lines else { return }
+        sticky.lines = lines
+        sticky.isHidden = lines.isEmpty
+        guard !lines.isEmpty, let content = window.contentView, let header = table.headerView else { return }
+        let height = table.rowHeight
+        let below = header.convert(header.bounds, to: content).minY
+        let left = table.convert(NSPoint.zero, to: content).x
+        let total = height * CGFloat(lines.count)
+        sticky.frame = NSRect(x: left, y: below - total, width: table.bounds.width, height: total)
+        sticky.subviews.forEach { $0.removeFromSuperview() }
+        for (i, row) in lines.enumerated() {
+            let y = CGFloat(i) * height
+            for (c, column) in table.tableColumns.enumerated() {
+                guard let cell = tableView(table, viewFor: column, row: row) else { continue }
+                let x = table.rect(ofColumn: c)
+                cell.frame = NSRect(x: x.minX, y: y, width: x.width, height: height)
+                sticky.addSubview(cell)
+                cell.needsLayout = true
+            }
+        }
+        sticky.needsDisplay = true
+    }
+
+    /// Scroll so that a row is just below its own parents.
+    private func scrollBelowParents(_ row: Int, onlyIfCovered: Bool) {
+        guard row >= 0, row < rows.count, let top = treeTop else { return }
+        let covered = CGFloat(stickyLines(row).count) * table.rowHeight
+        let wanted = table.rect(ofRow: row).minY - covered
+        if onlyIfCovered && top <= wanted { return }
+        var origin = scroll.contentView.bounds.origin
+        origin.y += wanted - top
+        scroll.contentView.scroll(to: origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func uncover(_ row: Int) { scrollBelowParents(row, onlyIfCovered: true) }
+
+    /// Click on a sticky line: select this folder and show it.
+    private func showParent(_ row: Int) {
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        scrollBelowParents(row, onlyIfCovered: false)
+        window.makeFirstResponder(table)
+    }
+
+    // MARK: Scan
+
+    func showScanProgress(_ found: Int, _ folder: String) {
+        guard index == nil else { return }   // late message: the scan is already done
+        counterLabel.stringValue = found.grouped
+        folderLabel.stringValue = folder
+        setPill(statePill, found == 0 ? "Scanning…" : "Scanning · \(found.grouped)", .systemOrange)
+    }
+
+    @objc func rescan() {
+        guard index != nil, exploring.isEmpty else { return }   // a scan is already running
+        startScan(root: NSHomeDirectory())
+    }
+
+    func startScan(root: String) {
+        index = nil
+        generation += 1
+        exploring = []
+        batch = []
+        batchCancel?.isSet = true
+        batchCancel = nil
+        stopping = false
+        rows = []
+        showEmpty(nil)
+        matchInfo = nil
+        matchRows = []
+        activeVis = nil
+        toggled = []
+        table.reloadData()
+        updatePills()
+        setPath(nil)
+        showScanProgress(0, " ")
+        scanView.isHidden = false
+        spinner.startAnimation(nil)
+        // Home first, so that the tree comes quickly. The other folders follow, one at a time.
+        let wanted = explored.filter { $0.hasPrefix(root + "/") }
+        let outside = explored.subtracting(wanted).sorted { $0.count < $1.count }   // parents first
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ix = Index.scanDisk(home: root, explored: wanted) { found, folder in
+                DispatchQueue.main.async { self?.showScanProgress(found, folder) }
+            }
+            DispatchQueue.main.async {
+                self?.index = ix
+                self?.spinner.stopAnimation(nil)
+                self?.scanView.isHidden = true
+                self?.expanded.formUnion(ix.aboveHome.subtracting([0]))   // show home, open
+                self?.expanded.insert(ix.homeNode)
+                self?.refresh()
+                if let self, let i = self.rows.firstIndex(where: { $0.node == ix.homeNode }) { self.select(i) }
+                if !outside.isEmpty { self?.startBatch(outside) }
+            }
+        }
+    }
+
+    @objc func scanAllHome() { if let ix = index { scanAll(below: ix.homeNode) } }
+    @objc func scanAllDisk() { scanAll(below: 0) }
+
+    private func scanAll(below top: Int32) {
+        guard let ix = index, batchCancel == nil, !stopping else { return }
+        startBatch(ix.unread(below: top).map { ix.path(of: $0) })
+    }
+
+    private func startBatch(_ paths: [String]) {
+        batchCancel = CancelFlag()
+        batch = paths
+        batchTotal = paths.count
+        updateScanAll()
+        scanNext()
+    }
+
+    /// One folder at a time: the tree fills while the scan continues.
+    private func scanNext() {
+        while let ix = index, !batch.isEmpty {
+            let path = batch.removeFirst()
+            guard let node = ix.node(at: path), ix.unexplored[Int(node)], !exploring.contains(node) else { continue }
+            batchNode = node
+            explore(node, inBatch: true)
+            return
+        }
+        batchCancel = nil
+        updateScanAll()
+    }
+
+    /// The folder being read stays unread. The folders read before it stay.
+    @objc func stopScanAll() {
+        if batchCancel != nil, let n = batchNode, exploring.contains(n) { stopping = true }
+        batchCancel?.isSet = true
+        batchCancel = nil
+        batch = []
+        updateScanAll()
+    }
+
+    /// Read a folder that the first scan skipped. macOS can ask the user for access now.
+    func explore(_ node: Int32, inBatch: Bool = false) {
+        guard let ix = index, exploring.insert(node).inserted else { return }
+        let path = ix.path(of: node), name = ix.name(of: node), current = generation
+        let newPath = explored.insert(path).inserted
+        let cancel = inBatch ? batchCancel : nil
+        updateScanAll()
+        if let row = rows.firstIndex(where: { $0.node == node }) {
+            table.reloadData(forRowIndexes: [row], columnIndexes: [0])
+        }
+        let shown = (path as NSString).abbreviatingWithTildeInPath
+        let step = inBatch ? " (\(batchTotal - batch.count) of \(batchTotal))" : ""
+        setPill(statePill, "Scanning \(shown)…" + step, .systemOrange)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let folder = Index.scan(rootPath: path, rootName: name, isHome: false, cancel: cancel) { found, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.exploring.contains(node), cancel?.isSet != true else { return }
+                    self.setPill(self.statePill, "Scanning \(shown) · \(found.grouped)" + step, .systemOrange)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self, self.generation == current, let ix = self.index else { return }
+                self.exploring.remove(node)
+                self.updateScanAll()
+                if cancel?.isSet == true {   // stopped: the result is not complete
+                    self.stopping = false
+                    if newPath { self.explored.remove(path) }
+                    self.table.reloadData()   // remove the spinner
+                    self.updatePills()
+                    return
+                }
+                // In a "Scan All", the selection stays where the user put it.
+                let row = self.table.selectedRow
+                let keep = !inBatch ? node : row >= 0 && row < self.rows.count ? self.rows[row].node : node
+                self.index = ix.adding(folder, at: node)
+                self.refresh()
+                if self.activeVis == nil || !inBatch, let i = self.rows.firstIndex(where: { $0.node == keep }) {
+                    self.table.selectRowIndexes([i], byExtendingSelection: false)
+                    if !inBatch { self.table.scrollRowToVisible(i) }
+                }
+                if inBatch { self.scanNext() }
+            }
+        }
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(field)
+        field.selectText(nil)
+    }
+
+    // MARK: Query
+
+    @objc func toggleWord() {
+        wholeWord = wordButton.state == .on
+        refresh()
+    }
+
+    @objc func sizeClicked() { setTextSize(TextSize.points + (sizeControl.selectedSegment == 0 ? -1 : 1)) }
+    @objc func smallerText() { setTextSize(TextSize.points - 1) }
+    @objc func largerText() { setTextSize(TextSize.points + 1) }
+    @objc func normalText() { setTextSize(TextSize.normal) }
+
+    func setTextSize(_ points: CGFloat) {
+        TextSize.points = min(max(points, TextSize.range.lowerBound), TextSize.range.upperBound)
+        UserDefaults.standard.set(Double(TextSize.points), forKey: "textSize")
+        let row = table.selectedRow
+        table.rowHeight = (TextSize.points * 1.55).rounded()
+        table.reloadData()
+        if row >= 0 && row < rows.count { select(row) }
+    }
+
+    @objc func toggleHidden() {
+        showHidden = hiddenButton.state == .on
+        hiddenButton.image = showHidden ? Symbols.eye : Symbols.eyeSlash
+        UserDefaults.standard.set(showHidden, forKey: "showHidden")
+        if activeVis == nil {
+            let row = table.selectedRow
+            let node = row >= 0 && row < rows.count ? rows[row].node : nil
+            table.deselectAll(nil)   // the selected line can disappear
+            rebuild(selecting: node)
+        } else {
+            refresh()
+        }
+    }
+
+    /// Menu command: same as a click on the button.
+    /// At least one kind stays on: a click on the only one switches to the other.
+    @objc func kindClicked() {
+        var kinds = [kindControl.isSelected(forSegment: 0), kindControl.isSelected(forSegment: 1)]
+        if kinds == [false, false] { kinds = [!lastKinds[0], !lastKinds[1]] }
+        setKinds(kinds)
+    }
+
+    @objc func limitsChanged() { deniedFilter = nil; refresh() }
+
+    @objc func clearLimits() {
+        sizeMenu.selectItem(at: 0)
+        filesMenu.selectItem(at: 0)
+        limitsChanged()
+    }
+
+    @objc func includeAllKinds() { setKinds([true, true]) }
+
+    private func setKinds(_ kinds: [Bool]) {
+        lastKinds = kinds
+        for (i, on) in kinds.enumerated() { kindControl.setSelected(on, forSegment: i) }
+        deniedFilter = nil
+        refresh()
+    }
+
+    @objc func hiddenCommand() { hiddenButton.performClick(nil) }
+
+    @objc func toggleCase() {
+        caseSensitive = caseButton.state == .on
+        refresh()
+    }
+
+    @objc func queryChanged() { deniedFilter = nil; refresh() }
+
+    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; refresh() }
+
+    func refresh() {
+        guard let ix = index else { return }
+        pending?.cancel()
+        let q = field.stringValue
+        if let mac = deniedFilter {
+            showEmpty(nil)
+            let (vis, hits) = ix.matchDenied(mac: mac, showHidden: showHidden)
+            activeQuery = ""
+            activeLimits = Limits()
+            activeVis = vis
+            toggled = []
+            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden)
+            table.reloadData()
+            matchInfo = (hits, "denied folders")
+            matchRows = rows.indices.filter { rows[$0].matched }
+            if !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+            updatePills()
+            refreshPathBar()
+            return
+        }
+        let lim = limits
+        let name = q.count < minQueryLength ? "" : q
+        if name.isEmpty && !lim.isActive {
+            showEmpty(nil)
+            activeQuery = ""
+            activeLimits = Limits()
+            activeVis = nil
+            rows = ix.rows(matches: nil, expanded: expanded, order: order, showHidden: showHidden)
+            table.reloadData()
+            matchInfo = nil
+            matchRows = []
+            updatePills()
+            if table.selectedRow < 0 && !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+            refreshPathBar()
+            return
+        }
+        let t0 = DispatchTime.now()
+        let cs = caseSensitive
+        let ww = wholeWord
+        let only = onlyFolders
+        let ord = order
+        let sh = showHidden
+        var item: DispatchWorkItem!
+        item = DispatchWorkItem { [weak self] in
+            let (vis, hits) = ix.match(name, caseSensitive: cs, wholeWord: ww, showHidden: sh, folders: only, limits: lim)
+            let r = ix.rows(matches: vis, expanded: [], order: ord, showHidden: sh)
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
+            DispatchQueue.main.async {
+                guard let self, !item.isCancelled else { return }
+                self.activeQuery = name
+                self.activeLimits = lim
+                self.activeCase = cs
+                self.activeWord = ww
+                self.activeVis = vis
+                self.toggled = []
+                self.rows = hits > 0 ? r : []
+                self.table.reloadData()
+                self.matchInfo = (hits, "matches · \(String(format: "%.0f", ms)) ms")
+                self.matchRows = r.indices.filter { r[$0].matched }
+                self.showEmpty(hits > 0 ? nil : name)
+                let first = self.matchRows.first ?? 0
+                if hits > 0 {
+                    self.table.selectRowIndexes([first], byExtendingSelection: false)
+                    self.table.scrollRowToVisible(first)
+                }
+                self.updatePills()
+                self.refreshPathBar()
+            }
+        }
+        pending = item
+        queue.async(execute: item)
+    }
+
+    /// The "no match" screen for `query`, or the tree again when `query` is nil.
+    func showEmpty(_ query: String?) {
+        emptyView.isHidden = query == nil
+        scroll.isHidden = query != nil
+        if query != nil { sticky.isHidden = true; sticky.lines = [] }
+        guard let query, let ix = index else { return }
+        emptyTitle.stringValue = query.isEmpty ? "Nothing passes these filters" : "No match for “\(query)”"
+        let unread = ix.unexplored.lazy.filter { $0 }.count
+        emptyNote.stringValue = unread == 0 ? "Only names are searched, not the content of files."
+            : "Only names are searched. \(unread.grouped) folders are not read yet (orange icon): "
+              + "their content is not in the search."
+
+        // One button for each option that can hide a result.
+        var actions: [(String, NSButton)] = []
+        if caseSensitive { actions.append(("Ignore case", caseButton)) }
+        if wholeWord { actions.append(("Search parts of words", wordButton)) }
+        if !showHidden { actions.append(("Include hidden items", hiddenButton)) }
+        var buttons = actions.map { NSButton(title: $0.0, target: $0.1, action: #selector(NSButton.performClick(_:))) }
+        if onlyFolders != nil {
+            buttons.append(NSButton(title: "Include files and folders", target: self, action: #selector(includeAllKinds)))
+        }
+        if limits.isActive {
+            buttons.append(NSButton(title: "Any size, any files", target: self, action: #selector(clearLimits)))
+        }
+        buttons.append(NSButton(title: "Clear search  esc", target: self, action: #selector(clearSearch)))
+        emptyActions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        buttons.forEach { emptyActions.addArrangedSubview($0) }
+    }
+
+    @objc func clearSearch() {
+        field.stringValue = ""
+        deniedFilter = nil
+        sizeMenu.selectItem(at: 0)
+        filesMenu.selectItem(at: 0)
+        refresh()
+        window.makeFirstResponder(field)
+    }
+
+    // MARK: Table
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = StatusRowView()
+        guard let ix = index, row < rows.count else { return view }
+        let n = Int(rows[row].node)
+        // Darker colors, so that the white text stays easy to read.
+        if ix.denied[n] {
+            view.accent = (ix.macBlocked[n] ? NSColor.systemRed : .systemGray).blended(withFraction: 0.15, of: .black) ?? .systemRed
+        } else if ix.unexplored[n] {
+            view.accent = NSColor.systemOrange.blended(withFraction: 0.2, of: .black) ?? .systemOrange
+        }
+        return view
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let ix = index else { return nil }
+        let r = rows[row]
+        if let key = tableColumn?.identifier.rawValue, key != "name" {
+            let id = NSUserInterfaceItemIdentifier("count")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? CountCell) ?? {
+                let c = CountCell(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            let n = Int(r.node)
+            cell.total.font = .monospacedDigitSystemFont(ofSize: TextSize.points - 1, weight: .regular)
+            cell.chevron.symbolConfiguration = .init(pointSize: 9 * TextSize.scale, weight: .bold)
+            let isPartial = ix.partial[n] && !ix.denied[n] && !ix.unexplored[n]
+            let atLeast = isPartial ? "≥ " : ""
+            cell.toolTip = isPartial ? missingText(r.node) : nil
+            if ix.denied[n] || ix.unexplored[n] {
+                cell.total.stringValue = "?"   // blocked or not read: the value is not known
+            } else if key == "size" {
+                cell.total.stringValue = atLeast + ix.size[n].formatted(.byteCount(style: .file, spellsOutZero: false))
+            } else {
+                cell.total.stringValue = ix.isDir[n] ? atLeast + Int(ix.fileCount[n]).grouped : "1"
+            }
+            // Yellow mark on the value that passed a limit.
+            if r.matched, key == "size" ? activeLimits.minSize > 0 : activeLimits.minFiles > 0 {
+                cell.total.attributedStringValue = NSAttributedString(string: cell.total.stringValue, attributes: [
+                    .font: cell.total.font!, .backgroundColor: NSColor.systemYellow, .foregroundColor: NSColor.black,
+                ])
+            }
+            cell.depth = Int(r.depth)
+            cell.chevron.image = (ix.isDir[n] && !ix.denied[n]) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
+            cell.needsLayout = true
+            return cell
+        }
+        let id = NSUserInterfaceItemIdentifier("cell")
+        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? Cell) ?? {
+            let c = Cell(frame: .zero)
+            c.identifier = id
+            return c
+        }()
+        cell.depth = Int(r.depth)
+        cell.chevron.symbolConfiguration = .init(pointSize: 9 * TextSize.scale, weight: .bold)
+        cell.icon.symbolConfiguration = .init(pointSize: TextSize.points, weight: .regular)
+        let isDir = ix.isDir[Int(r.node)]
+        let isDenied = ix.denied[Int(r.node)]
+        cell.chevron.image = (isDir && !isDenied) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
+        let name = r.node == ix.homeNode ? "~" : ix.name(of: r.node)
+        let hidden = name.hasPrefix(".")
+        let isMac = isDenied && ix.macBlocked[Int(r.node)]
+        if r.node == 0 {
+            cell.icon.image = ix.partial[0] ? Symbols.partialDisk : Symbols.disk
+        } else if isDenied {
+            cell.icon.image = Symbols.deniedFolder
+        } else if ix.unexplored[Int(r.node)] {
+            cell.icon.image = Symbols.unexploredFolder
+        } else if isDir && ix.partial[Int(r.node)] {
+            cell.icon.image = hidden ? Symbols.partialHiddenFolder : Symbols.partialFolder
+        } else if isDir {
+            cell.icon.image = hidden ? Symbols.hiddenFolder : Symbols.folder
+        } else {
+            cell.icon.image = hidden ? Symbols.hiddenFile : Symbols.file
+        }
+        cell.icon.contentTintColor = isDenied ? (isMac ? .systemRed : .systemGray)
+            : ix.unexplored[Int(r.node)] ? .systemOrange
+            : (isDir ? .systemBlue : .secondaryLabelColor)
+        cell.icon.alphaValue = (hidden && !isDenied) ? 0.5 : 1   // hidden items are dimmed, blocked ones are not
+        cell.toolTip = isDenied ? (isMac ? "Blocked by macOS" : "Needs administrator")
+            : ix.partial[Int(r.node)] ? missingText(r.node) : nil
+        let scanning = exploring.contains(r.node)
+        cell.icon.isHidden = scanning
+        if scanning { cell.spinner.startAnimation(nil) } else { cell.spinner.stopAnimation(nil) }
+        cell.needsLayout = true
+
+        let text = NSMutableAttributedString(string: name, attributes: [
+            .font: NSFont.systemFont(ofSize: TextSize.points, weight: isDir ? .medium : .regular),
+            .foregroundColor: (hidden && !isDenied) ? NSColor.secondaryLabelColor : NSColor.labelColor,
+        ])
+        // Empty folders have no value to mark: mark the whole name.
+        if r.matched, let range = activeLimits.emptyFolders ? name.startIndex..<name.endIndex
+            : activeQuery.isEmpty ? nil : highlightRange(in: name) {
+            text.addAttributes([
+                .backgroundColor: NSColor.systemYellow,
+                .foregroundColor: NSColor.black,
+            ], range: NSRange(range, in: name))
+        }
+        cell.label.attributedStringValue = text
+        return cell
+    }
+
+    /// Help text of a partial folder.
+    private func missingText(_ node: Int32) -> String? {
+        guard let ix = index else { return nil }
+        let (names, total) = ix.missing(below: node)
+        let more = total > names.count ? " and \((total - names.count).grouped) more" : ""
+        return "Not included: " + names.joined(separator: ", ") + more
+    }
+
+    /// Part of `name` to highlight. In whole word mode, the first hit that is a whole word.
+    private func highlightRange(in name: String) -> Range<String.Index>? {
+        let options: String.CompareOptions = activeCase ? [] : [.caseInsensitive, .diacriticInsensitive]
+        let isBreak: (Character) -> Bool = { " .-_".contains($0) }
+        var from = name.startIndex
+        while let r = name.range(of: activeQuery, options: options, range: from..<name.endIndex) {
+            if !activeWord { return r }
+            let startsWord = r.lowerBound == name.startIndex || isBreak(name[name.index(before: r.lowerBound)])
+            if startsWord && (r.upperBound == name.endIndex || isBreak(name[r.upperBound])) { return r }
+            from = name.index(after: r.lowerBound)
+        }
+        return nil
+    }
+
+    @objc func clicked() {
+        guard let ix = index, let event = NSApp.currentEvent else { return }
+        let row = table.clickedRow
+        guard row >= 0, row < rows.count else { return }
+        let r = rows[row]
+        guard ix.isDir[Int(r.node)], !ix.denied[Int(r.node)] else { return }
+        // The chevron is in both columns: test the one in the clicked cell.
+        let column = table.clickedColumn
+        guard column >= 0, let cell = table.view(atColumn: column, row: row, makeIfNecessary: false),
+              let chevron = (cell as? Cell)?.chevron ?? (cell as? CountCell)?.chevron,
+              chevron.frame.insetBy(dx: -3, dy: -4).contains(cell.convert(event.locationInWindow, from: nil)) else { return }
+        toggle(r.node)
+    }
+
+    // MARK: Right-click menu
+
+    /// Same commands as the key hints of the bottom bar, for the line under the pointer.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow
+        guard let ix = index, row >= 0, row < rows.count else { return }
+        select(row)
+        let r = rows[row], n = Int(r.node)
+        func add(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = []) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = self
+            menu.addItem(item)
+        }
+        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        if ix.unexplored[n] {
+            add("Read Folder", #selector(reveal), "\r")
+        } else {
+            if ix.isDir[n] && !ix.denied[n] {
+                add(r.open ? "Close Folder" : "Open Folder", #selector(toggleSelected),
+                    r.open ? left : right, [])
+            }
+            if ix.macBlocked[n] {
+                add("Open Privacy Settings…", #selector(reveal), "\r")
+            } else {
+                add("Show in Finder", #selector(reveal), "\r")
+            }
+        }
+        add("Copy Path", #selector(copyPath), "c", .command)
+        if ix.denied[n] {   // why the folder is closed
+            let why = NSMenuItem(title: ix.macBlocked[n] ? "Blocked by macOS" : "Needs administrator",
+                                 action: nil, keyEquivalent: "")   // no action: shown dimmed
+            menu.insertItem(why, at: 0)
+            menu.insertItem(.separator(), at: 1)
+        }
+    }
+
+    @objc func toggleSelected() {
+        let row = table.selectedRow
+        guard row >= 0, row < rows.count else { return }
+        toggle(rows[row].node)
+    }
+
+    func openPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Enter or double-click: show the item in Finder.
+    /// For a folder blocked by macOS, open the privacy settings to give access.
+    @objc func reveal() {
+        guard let ix = index else { return }
+        let row = table.selectedRow
+        guard row >= 0, row < rows.count else { return }
+        if ix.unexplored[Int(rows[row].node)] {
+            explore(rows[row].node)
+            return
+        }
+        if ix.macBlocked[Int(rows[row].node)] {
+            openPrivacySettings()
+            return
+        }
+        let url = URL(fileURLWithPath: ix.path(of: rows[row].node))
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: Keyboard in the search field
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.moveDown(_:)): browsing = true; move(1); return true
+        case #selector(NSResponder.moveUp(_:)): browsing = true; move(-1); return true
+        case #selector(NSResponder.insertNewline(_:)): reveal(); return true
+        case #selector(NSResponder.moveLeft(_:)): return (browsing || field.stringValue.isEmpty) && arrow(-1)
+        case #selector(NSResponder.moveRight(_:)): return (browsing || field.stringValue.isEmpty) && arrow(1)
+        case #selector(NSResponder.cancelOperation(_:)):
+            clearSearch()
+            return true
+        default: return false
+        }
+    }
+
+    /// Left / right arrow, like Finder: right opens a folder (or goes to its first child),
+    /// left closes it (or goes to its parent). Works in the tree and in search results.
+    func arrow(_ dir: Int) -> Bool {
+        guard let ix = index else { return false }
+        let row = table.selectedRow
+        guard row >= 0, row < rows.count else { return false }
+        let r = rows[row]
+        let isOpenable = ix.isDir[Int(r.node)] && !ix.denied[Int(r.node)]
+        if dir > 0 {
+            guard isOpenable else { return true }
+            if !r.open {
+                toggle(r.node)
+            } else if row + 1 < rows.count, rows[row + 1].depth > r.depth {
+                select(row + 1)
+            }
+        } else {
+            if isOpenable && r.open {
+                toggle(r.node)
+            } else if let p = rows[..<row].lastIndex(where: { $0.depth < r.depth }) {
+                select(p)
+            }
+        }
+        return true
+    }
+
+    /// Open or close a folder, and keep it selected.
+    private func toggle(_ node: Int32) {
+        if index?.unexplored[Int(node)] == true {
+            explore(node)
+            return
+        }
+        if activeVis != nil {
+            toggled.formSymmetricDifference([node])
+        } else {
+            expanded.formSymmetricDifference([node])
+        }
+        rebuild(selecting: node)
+    }
+
+    /// Close all folders. The tree goes back to its view at launch: home open, the rest closed.
+    /// In search results, only the first level stays.
+    @objc func collapseAll() {
+        guard let ix = index else { return }
+        if let vis = activeVis {
+            toggled = Set((1..<max(ix.count, 1)).filter { ix.isDir[$0] && vis[$0] & 1 != 0 }.map { Int32($0) })
+        } else {
+            expanded = ix.aboveHome.subtracting([0]).union([ix.homeNode])
+        }
+        table.deselectAll(nil)
+        rebuild(selecting: activeVis == nil ? ix.homeNode : 0)
+    }
+
+    /// Build the lines again from the current results or tree, without a new search.
+    private func rebuild(selecting node: Int32?) {
+        guard let ix = index else { return }
+        if let vis = activeVis {
+            rows = ix.rows(matches: vis, expanded: [], toggled: toggled, order: order, showHidden: showHidden)
+            matchRows = rows.indices.filter { rows[$0].matched }
+        } else {
+            rows = ix.rows(matches: nil, expanded: expanded, order: order, showHidden: showHidden)
+        }
+        table.reloadData()
+        if let node, let i = rows.firstIndex(where: { $0.node == node }) { select(i) }
+        updatePills()
+        refreshPathBar()
+    }
+
+    static func order(for sort: NSSortDescriptor?) -> Order {
+        guard let sort else { return .name }
+        if sort.key == "size" { return sort.ascending ? .smallest : .largest }
+        if sort.key == "files" { return sort.ascending ? .fewestFiles : .mostFiles }
+        return sort.ascending ? .name : .nameReversed
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
+        let row = table.selectedRow
+        let node = row >= 0 && row < rows.count ? rows[row].node : nil
+        order = Controller.order(for: table.sortDescriptors.first)
+        rebuild(selecting: node)
+    }
+
+    private func select(_ row: Int) {
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
+    /// ⌘C: copy the selected text if there is some, else the full path of the selected line.
+    @objc func copyCommand() {
+        if let tv = window.firstResponder as? NSTextView, tv.selectedRange().length > 0 {
+            tv.copy(nil)
+            return
+        }
+        copyPath()
+    }
+
+    /// Copy the full path of the selected line, and say so in the bottom bar for one second.
+    @objc func copyPath() {
+        guard let ix = index else { return }
+        let row = table.selectedRow
+        guard row >= 0, row < rows.count else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ix.path(of: rows[row].node), forType: .string)
+        setPath("Copied ✓")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refreshPathBar() }
+    }
+
+    @objc func focusField() {
+        window.makeFirstResponder(field)
+        field.selectText(nil)
+    }
+
+    /// ↑ / ↓. In search results: jump to the previous / next match (parent lines are skipped).
+    /// In the plain tree: go to the previous / next line.
+    func move(_ delta: Int) {
+        guard !rows.isEmpty else { return }
+        // Inside a folder opened by hand there are no matches: move line by line.
+        let cur = table.selectedRow
+        let next = min(max(cur + delta, 0), rows.count - 1)
+        let browsing = [cur, next].contains { (row: Int) -> Bool in
+            guard let v = activeVis, row >= 0, row < rows.count else { return false }
+            return v[Int(rows[row].node)] & 1 == 0
+        }
+        if matchInfo != nil && !browsing {
+            guard !matchRows.isEmpty else { return }
+            let i = delta > 0 ? lowerBoundIndex(cur + 1) : lowerBoundIndex(cur) - 1
+            if i >= 0 && i < matchRows.count { select(matchRows[i]) }
+            return
+        }
+        select(min(max(table.selectedRow + delta, 0), rows.count - 1))
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var controller: Controller!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        controller = Controller()
+        buildMenu()
+        controller.startScan(root: NSHomeDirectory())
+        controller.show()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func buildMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        let rescan = NSMenuItem(title: "Refresh", action: #selector(Controller.rescan), keyEquivalent: "r")
+        rescan.target = controller
+        appMenu.addItem(rescan)
+        for (title, action) in [("Read the Rest of ~", #selector(Controller.scanAllHome)),
+                                ("Read the Rest of the Disk", #selector(Controller.scanAllDisk))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = controller
+            appMenu.addItem(item)
+        }
+        let stop = NSMenuItem(title: "Stop Scan", action: #selector(Controller.stopScanAll), keyEquivalent: "")
+        stop.target = controller
+        appMenu.addItem(stop)
+        appMenu.addItem(withTitle: "Quit ls", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        let copy = NSMenuItem(title: "Copy (path if no text selected)", action: #selector(Controller.copyCommand), keyEquivalent: "c")
+        copy.target = controller
+        edit.addItem(copy)
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let find = NSMenuItem(title: "Find", action: #selector(Controller.focusField), keyEquivalent: "f")
+        find.target = controller
+        edit.addItem(find)
+        let hidden = NSMenuItem(title: "Show or Hide Hidden Items", action: #selector(Controller.hiddenCommand), keyEquivalent: ".")
+        hidden.keyEquivalentModifierMask = [.command, .shift]   // as in Finder
+        hidden.target = controller
+        edit.addItem(hidden)
+        let collapse = NSMenuItem(title: "Collapse All", action: #selector(Controller.collapseAll),
+                                  keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!))
+        collapse.keyEquivalentModifierMask = [.command, .option]
+        collapse.target = controller
+        edit.addItem(collapse)
+        for (title, action, key) in [("Larger Text", #selector(Controller.largerText), "+"),
+                                     ("Smaller Text", #selector(Controller.smallerText), "-"),
+                                     ("Normal Text Size", #selector(Controller.normalText), "0")] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = controller
+            edit.addItem(item)
+        }
+        editItem.submenu = edit
+        NSApp.mainMenu = main
+    }
+}
