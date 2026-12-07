@@ -1185,10 +1185,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             } else {
                 cell.total.stringValue = ix.isDir[n] ? atLeast + Int(ix.fileCount[n]).grouped : "1"
             }
-            // Yellow mark on the value that passed a limit.
-            if r.matched, key == "size" ? activeLimits.minSize > 0 : activeLimits.minFiles > 0 {
+            // Yellow mark on the value that passed a limit. Pale: a parent of a result that also passes.
+            let passes = r.matched || isPassingParent(r.node)
+            if passes, key == "size" ? activeLimits.minSize > 0 : activeLimits.minFiles > 0 {
                 cell.total.attributedStringValue = NSAttributedString(string: cell.total.stringValue, attributes: [
-                    .font: cell.total.font!, .backgroundColor: NSColor.systemYellow, .foregroundColor: NSColor.black,
+                    .font: cell.total.font!,
+                    .backgroundColor: NSColor.systemYellow.withAlphaComponent(r.matched ? 1 : 0.3),
+                    .foregroundColor: r.matched ? NSColor.black : NSColor.labelColor,
                 ])
             }
             cell.depth = Int(r.depth)
@@ -1249,6 +1252,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         cell.label.attributedStringValue = text
         return cell
+    }
+
+    /// A parent in the results that reaches the minimums (and the name, if one is searched), but is not
+    /// a result because something below it is one.
+    private func isPassingParent(_ node: Int32) -> Bool {
+        guard let ix = index, node != 0, activeLimits.minSize > 0 || activeLimits.minFiles > 0,
+              onlyFolders != false, let vis = activeVis, vis[Int(node)] & 1 != 0,
+              ix.reachesMinimums(node, activeLimits) else { return false }
+        return activeQuery.isEmpty || highlightRange(in: ix.name(of: node)) != nil
     }
 
     /// Help text of a partial folder.

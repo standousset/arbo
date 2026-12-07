@@ -475,7 +475,7 @@ final class Index {
             if limits.emptyFolders {
                 return isDir[n] && fileCount[n] == 0 && !partial[n] && !denied[n] && !unexplored[n]
             }
-            return limits.minFiles == 0 || (isDir[n] && Int(fileCount[n]) >= limits.minFiles)
+            return reachesMinimums($0, limits)
         }
         if limits.minSize == 0 && limits.minFiles == 0 { return found }   // empty folders: keep all
         var above = [Bool](repeating: false, count: count)   // a result is somewhere below
@@ -487,6 +487,11 @@ final class Index {
             }
         }
         return found.filter { !above[Int($0)] }
+    }
+
+    func reachesMinimums(_ node: Int32, _ limits: Limits) -> Bool {
+        let n = Int(node)
+        return size[n] >= limits.minSize && (limits.minFiles == 0 || (isDir[n] && Int(fileCount[n]) >= limits.minFiles))
     }
 
     /// Same marks as `match`, for the folders that could not be opened.
