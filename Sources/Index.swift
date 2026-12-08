@@ -498,10 +498,9 @@ final class Index {
 
     /// Same marks as `match`, for the folders that could not be opened.
     /// `mac` true: blocked by macOS. false: blocked by file permissions. nil: both.
-    func matchDenied(mac: Bool? = nil, showHidden: Bool = true, under: Int32 = 0) -> (vis: [UInt8], hits: Int) {
+    func matchDenied(mac: Bool? = nil, showHidden: Bool = true) -> (vis: [UInt8], hits: Int) {
         mark((1..<max(count, 1)).filter {
-            denied[$0] && (mac == nil || macBlocked[$0] == mac) && (under == 0 || isBelow(Int32($0), under))
-                && (showHidden || !isInHidden(Int32($0), under: under))
+            denied[$0] && (mac == nil || macBlocked[$0] == mac) && (showHidden || !isInHidden(Int32($0)))
         }.map { Int32($0) })
     }
 

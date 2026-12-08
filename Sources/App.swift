@@ -366,6 +366,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc func toggleDenied(_ sender: NSButton) {
         let mac = sender === macPill
+        focus = 0   // the pill counts the whole disk, so its list shows the whole disk
         deniedFilter = deniedFilter == mac ? nil : mac
         sizeMenu.selectItem(at: 0)
         filesMenu.selectItem(at: 0)
@@ -686,7 +687,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         bar.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(bar)
         // The focus chip shortens a long path in the middle, but keeps enough room to show its end.
-        focusPill.cell?.lineBreakMode = .byTruncatingMiddle
         let focusMinWidth = focusPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
         focusMinWidth.priority = NSLayoutConstraint.Priority(490)   // never makes the window wider
         NSLayoutConstraint.activate([focusPill.widthAnchor.constraint(lessThanOrEqualToConstant: 320), focusMinWidth])
@@ -1070,13 +1070,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let q = field.stringValue
         if let mac = deniedFilter {
             showEmpty(nil)
-            let (vis, hits) = ix.matchDenied(mac: mac, showHidden: showHidden, under: focus)
+            let (vis, hits) = ix.matchDenied(mac: mac, showHidden: showHidden)
             activeQuery = ""
             activeLimits = Limits()
             activeVis = vis
             toggled = []
-            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden, root: focus)
-            if focus != 0 && hits == 0 { rows = [] }
+            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden)
             table.reloadData()
             matchInfo = (hits, "denied folders")
             matchRows = rows.indices.filter { rows[$0].matched }
@@ -1363,34 +1362,39 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard let ix = index, row >= 0, row < rows.count else { return }
         select(row)
         let r = rows[row], n = Int(r.node)
-        func add(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = []) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.keyEquivalentModifierMask = modifiers
+        // The hints are part of the titles, not key equivalents: a mouse gesture cannot be one,
+        // and all the hints must be in one column.
+        func add(_ title: String, _ action: Selector, _ hint: String) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
+            let style = NSMutableParagraphStyle()
+            style.tabStops = [NSTextTab(textAlignment: .right, location: 190)]
+            let text = NSMutableAttributedString(string: title + "\t" + hint, attributes: [
+                .font: NSFont.menuFont(ofSize: 0), .paragraphStyle: style,
+            ])
+            text.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor,
+                              range: NSRange(location: text.length - (hint as NSString).length, length: (hint as NSString).length))
+            item.attributedTitle = text
             menu.addItem(item)
         }
-        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
-        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
         if ix.unexplored[n] {
-            add("Read Folder", #selector(reveal), "\r")
+            add("Read Folder", #selector(reveal), "⏎")
         } else {
             if ix.isDir[n] && !ix.denied[n] && !isFocusRoot(r.node) {
                 add(r.open ? "Close Folder" : "Open Folder", #selector(toggleSelected),
-                    r.open ? left : right, [])
+                    r.open ? "←" : "→")
             }
             if ix.macBlocked[n] {
-                add("Open Privacy Settings…", #selector(reveal), "\r")
+                add("Open Privacy Settings…", #selector(reveal), "⏎")
             } else {
-                add("Show in Finder", #selector(reveal), "\r")
+                add("Show in Finder", #selector(reveal), "⏎")
             }
         }
-        add("Copy Path", #selector(copyPath), "c", .command)
+        add("Copy Path", #selector(copyPath), "⌘C")
         if canFocus(r.node) {
-            add("Focus on Folder", #selector(focusSelected), "")
-            // A mouse gesture cannot be a key equivalent: a badge shows it in the same place.
-            if #available(macOS 14.0, *) { menu.items.last?.badge = NSMenuItemBadge(string: "2×click") }
+            add("Focus on Folder", #selector(focusSelected), "2×click")
         }
-        if focus != 0 { add("Exit Focus", #selector(exitFocus), "\u{1b}") }
+        if focus != 0 { add("Exit Focus", #selector(exitFocus), "esc") }
         if ix.denied[n] {   // why the folder is closed
             let why = NSMenuItem(title: ix.macBlocked[n] ? "Blocked by macOS" : "Needs administrator",
                                  action: nil, keyEquivalent: "")   // no action: shown dimmed
