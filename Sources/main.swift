@@ -153,6 +153,12 @@ func selftest() -> Bool {
     if full != ["root", "a", "d", "locked", "s"] { print("FAIL collapsed tree: \(full)"); ok = false }
     let matchRows = ix.rows(matches: vis, expanded: [])
     if matchRows.count < 4 || ix.path(of: matchRows[3].node) != root + "/a/b/foo.txt" { print("FAIL path"); ok = false }
+    // Focus: a folder is the top of the tree, and the search stays inside it
+    let focused = names(ix.rows(matches: nil, expanded: [], root: a))
+    if focused != ["a", "b", "c"] { print("FAIL focus tree: \(focused)"); ok = false }
+    let inside = ix.match("foo", under: a)
+    let insideRows = names(ix.rows(matches: inside.vis, expanded: [], root: a))
+    if inside.hits != 1 || insideRows != ["a", "b", "foo.txt"] { print("FAIL focus search: \(insideRows)"); ok = false }
     // A stopped scan reads nothing more
     let stopped = CancelFlag(); stopped.isSet = true
     if Index.scan(rootPath: root, rootName: "root", cancel: stopped).count != 1 { print("FAIL: scan does not stop"); ok = false }

@@ -140,6 +140,7 @@ final class TreeTable: NSTableView {
     var onReturn: (() -> Void)?
     var onMove: ((Int) -> Bool)?
     var onReload: (() -> Void)?
+    var onEscape: (() -> Void)?
     var onScrollToRow: ((Int) -> Void)?
 
     override func reloadData() {
@@ -159,6 +160,7 @@ final class TreeTable: NSTableView {
         case 123: if onArrow?(-1) == true { return }   // left
         case 124: if onArrow?(1) == true { return }    // right
         case 36: onReturn?(); return                   // return
+        case 53: onEscape?(); return                   // escape
         default: break
         }
         super.keyDown(with: event)
@@ -169,9 +171,10 @@ final class TreeTable: NSTableView {
 final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
     var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
+    var inset: CGFloat = 0    // space kept at both ends of a text that is cut
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: super.intrinsicContentSize.width + 16, height: 20)
+        NSSize(width: super.intrinsicContentSize.width + 16 - 2 * inset, height: 20)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { passthrough ? nil : super.hitTest(point) }
@@ -184,9 +187,16 @@ final class PillButton: NSButton {
         imageHugsTitle = true
         contentTintColor = tint
         fill = color?.withAlphaComponent(0.9) ?? NSColor.quaternaryLabelColor
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byTruncatingMiddle
+        style.firstLineHeadIndent = inset
+        style.headIndent = inset
+        style.tailIndent = -inset
         attributedTitle = NSAttributedString(string: text ?? "", attributes: [
             .font: NSFont.systemFont(ofSize: 11, weight: .medium),
             .foregroundColor: color == nil ? NSColor.secondaryLabelColor : NSColor.white,
+            .paragraphStyle: style,
         ])
         invalidateIntrinsicContentSize()
     }
@@ -243,6 +253,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     // Status pills (bottom bar)
     let statePill = Controller.makePill()
+    let focusPill = Controller.makePill()   // focused folder; a click shows the full tree again
     let itemsPill = Controller.makePill()
     let matchesPill = Controller.makePill()
     let macPill = Controller.makePill()     // folders blocked by macOS
@@ -279,6 +290,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func updatePills() {
         updateScanAll()
+        let focused = focus == 0 ? nil : index.map { ($0.path(of: focus) as NSString).abbreviatingWithTildeInPath }
+        setPill(focusPill, focused.map { "Focus: \($0) ✕" }, .systemPurple)
+        focusPill.toolTip = focused.map { "\($0)\nClick to exit focus (esc)" }
         guard let ix = index else {
             setPill(statePill, "Scanning…", .systemOrange)
             setPill(itemsPill, nil); setPill(matchesPill, nil); setPill(macPill, nil); setPill(adminPill, nil)
@@ -359,6 +373,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     var index: Index?
+    var focus: Int32 = 0           // folder shown as the top of the tree, 0: the full tree
+    var focusPath: String?         // kept while a new scan changes the node numbers
     var explored = Set<String>()   // paths of the on-request folders that the user opened
     var exploring = Set<Int32>()
     var generation = 0             // a new scan makes older results useless
@@ -540,7 +556,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.delegate = self
         table.target = self
         table.action = #selector(clicked)
-        table.doubleAction = #selector(reveal)
+        table.doubleAction = #selector(doubleClicked)
         let rowMenu = NSMenu()
         rowMenu.delegate = self   // filled on each right-click
         table.menu = rowMenu
@@ -563,6 +579,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
         table.onArrow = { [weak self] in self?.arrow($0) ?? false }
         table.onReturn = { [weak self] in self?.reveal() }
+        table.onEscape = { [weak self] in self?.exitFocus() }
         table.onMove = { [weak self] d in
             guard let self, self.matchInfo != nil else { return false }   // plain tree: normal row by row
             self.move(d)
@@ -658,12 +675,21 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             pill.action = #selector(toggleDenied(_:))
         }
         // Status pills: first line of the header.
-        let bar = NSStackView(views: [statePill, itemsPill, matchesPill, macPill, adminPill])
+        focusPill.target = self
+        focusPill.inset = 8
+        focusPill.action = #selector(exitFocus)
+        focusPill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // a long path shortens
+        let bar = NSStackView(views: [statePill, focusPill, itemsPill, matchesPill, macPill, adminPill])
         bar.orientation = .horizontal
         bar.spacing = 6
         bar.alignment = .centerY
         bar.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(bar)
+        // The focus chip shortens a long path in the middle, but keeps enough room to show its end.
+        focusPill.cell?.lineBreakMode = .byTruncatingMiddle
+        let focusMinWidth = focusPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
+        focusMinWidth.priority = NSLayoutConstraint.Priority(490)   // never makes the window wider
+        NSLayoutConstraint.activate([focusPill.widthAnchor.constraint(lessThanOrEqualToConstant: 320), focusMinWidth])
         NSLayoutConstraint.activate([   // same line as the Scan button, at all window sizes
             bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             bar.centerYAnchor.constraint(equalTo: scanAllButton.centerYAnchor),
@@ -671,7 +697,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         ])
 
         // Bottom bar: path of the selected line on the left (click to copy), key hints on the right.
-        let keysWidth: CGFloat = 250
+        let keysWidth: CGFloat = 420
         pathButton.isBordered = false
         pathButton.alignment = .left
         pathButton.lineBreakMode = .byTruncatingMiddle
@@ -686,7 +712,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         bottomLine.boxType = .separator
         bottomLine.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(bottomLine)
-        let keys = NSTextField(labelWithString: "↑↓ move   ←→ open   ⏎ Finder   ⌘C copy")
+        let keys = NSTextField(labelWithString: "↑↓ move   ←→ open   2×click focus   esc exit focus   ⏎ Finder   ⌘C copy")
         keys.font = .systemFont(ofSize: 11)
         keys.textColor = .tertiaryLabelColor
         keys.alignment = .right
@@ -834,6 +860,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     func startScan(root: String) {
+        if let ix = index, focus != 0 { focusPath = ix.path(of: focus) }
+        focus = 0
         index = nil
         generation += 1
         exploring = []
@@ -866,6 +894,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 self?.scanView.isHidden = true
                 self?.expanded.formUnion(ix.aboveHome.subtracting([0]))   // show home, open
                 self?.expanded.insert(ix.homeNode)
+                self?.focus = self?.focusPath.flatMap { ix.node(at: $0) } ?? 0
+                self?.focusPath = nil
                 self?.refresh()
                 if let self, let i = self.rows.firstIndex(where: { $0.node == ix.homeNode }) { self.select(i) }
                 if !outside.isEmpty { self?.startBatch(outside) }
@@ -1040,12 +1070,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let q = field.stringValue
         if let mac = deniedFilter {
             showEmpty(nil)
-            let (vis, hits) = ix.matchDenied(mac: mac, showHidden: showHidden)
+            let (vis, hits) = ix.matchDenied(mac: mac, showHidden: showHidden, under: focus)
             activeQuery = ""
             activeLimits = Limits()
             activeVis = vis
             toggled = []
-            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden)
+            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden, root: focus)
+            if focus != 0 && hits == 0 { rows = [] }
             table.reloadData()
             matchInfo = (hits, "denied folders")
             matchRows = rows.indices.filter { rows[$0].matched }
@@ -1061,7 +1092,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             activeQuery = ""
             activeLimits = Limits()
             activeVis = nil
-            rows = ix.rows(matches: nil, expanded: expanded, order: order, showHidden: showHidden)
+            rows = ix.rows(matches: nil, expanded: expanded, order: order, showHidden: showHidden, root: focus)
             table.reloadData()
             matchInfo = nil
             matchRows = []
@@ -1076,10 +1107,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let only = onlyFolders
         let ord = order
         let sh = showHidden
+        let top = focus
         var item: DispatchWorkItem!
         item = DispatchWorkItem { [weak self] in
-            let (vis, hits) = ix.match(name, caseSensitive: cs, wholeWord: ww, showHidden: sh, folders: only, limits: lim)
-            let r = ix.rows(matches: vis, expanded: [], order: ord, showHidden: sh)
+            let (vis, hits) = ix.match(name, caseSensitive: cs, wholeWord: ww, showHidden: sh, folders: only, limits: lim, under: top)
+            let r = ix.rows(matches: vis, expanded: [], order: ord, showHidden: sh, root: top)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
             DispatchQueue.main.async {
                 guard let self, !item.isCancelled else { return }
@@ -1130,6 +1162,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         if limits.isActive {
             buttons.append(NSButton(title: "Any size, any files", target: self, action: #selector(clearLimits)))
+        }
+        if focus != 0 {
+            buttons.append(NSButton(title: "Exit focus", target: self, action: #selector(exitFocus)))
         }
         buttons.append(NSButton(title: "Clear search  esc", target: self, action: #selector(clearSearch)))
         emptyActions.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -1195,7 +1230,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 ])
             }
             cell.depth = Int(r.depth)
-            cell.chevron.image = (ix.isDir[n] && !ix.denied[n]) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
+            cell.chevron.image = (ix.isDir[n] && !ix.denied[n] && !isFocusRoot(r.node)) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
             cell.needsLayout = true
             return cell
         }
@@ -1210,7 +1245,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         cell.icon.symbolConfiguration = .init(pointSize: TextSize.points, weight: .regular)
         let isDir = ix.isDir[Int(r.node)]
         let isDenied = ix.denied[Int(r.node)]
-        cell.chevron.image = (isDir && !isDenied) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
+        cell.chevron.image = (isDir && !isDenied && !isFocusRoot(r.node)) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
         let name = r.node == ix.homeNode ? "~" : ix.name(of: r.node)
         let hidden = name.hasPrefix(".")
         let isMac = isDenied && ix.macBlocked[Int(r.node)]
@@ -1299,6 +1334,26 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         toggle(r.node)
     }
 
+    private func canFocus(_ node: Int32) -> Bool {
+        guard let ix = index else { return false }
+        let n = Int(node)
+        return ix.isDir[n] && !ix.denied[n] && !ix.unexplored[n] && node != 0 && node != focus
+    }
+
+    /// Double-click: focus a folder. Other lines act like Enter.
+    @objc func doubleClicked() {
+        let row = table.clickedRow
+        guard row >= 0, row < rows.count else { return }
+        // Two quick clicks on a chevron only open and close the folder.
+        let column = table.clickedColumn
+        if let event = NSApp.currentEvent, column >= 0,
+           let cell = table.view(atColumn: column, row: row, makeIfNecessary: false),
+           let chevron = (cell as? Cell)?.chevron ?? (cell as? CountCell)?.chevron, chevron.image != nil,
+           chevron.frame.insetBy(dx: -3, dy: -4).contains(cell.convert(event.locationInWindow, from: nil)) { return }
+        select(row)
+        if canFocus(rows[row].node) { focusSelected() } else { reveal() }
+    }
+
     // MARK: Right-click menu
 
     /// Same commands as the key hints of the bottom bar, for the line under the pointer.
@@ -1319,7 +1374,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         if ix.unexplored[n] {
             add("Read Folder", #selector(reveal), "\r")
         } else {
-            if ix.isDir[n] && !ix.denied[n] {
+            if ix.isDir[n] && !ix.denied[n] && !isFocusRoot(r.node) {
                 add(r.open ? "Close Folder" : "Open Folder", #selector(toggleSelected),
                     r.open ? left : right, [])
             }
@@ -1330,12 +1385,51 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             }
         }
         add("Copy Path", #selector(copyPath), "c", .command)
+        if canFocus(r.node) {
+            add("Focus on Folder", #selector(focusSelected), "")
+            // A mouse gesture cannot be a key equivalent: a badge shows it in the same place.
+            if #available(macOS 14.0, *) { menu.items.last?.badge = NSMenuItemBadge(string: "2×click") }
+        }
+        if focus != 0 { add("Exit Focus", #selector(exitFocus), "\u{1b}") }
         if ix.denied[n] {   // why the folder is closed
             let why = NSMenuItem(title: ix.macBlocked[n] ? "Blocked by macOS" : "Needs administrator",
                                  action: nil, keyEquivalent: "")   // no action: shown dimmed
             menu.insertItem(why, at: 0)
             menu.insertItem(.separator(), at: 1)
         }
+    }
+
+    // MARK: Focus
+
+    private func isFocusRoot(_ node: Int32) -> Bool { focus != 0 && node == focus }
+
+    @objc func focusSelected() {
+        let row = table.selectedRow
+        guard row >= 0, row < rows.count else { return }
+        focus = rows[row].node
+        deniedFilter = nil
+        field.stringValue = ""   // show the content of the folder, not the search that found it
+        sizeMenu.selectItem(at: 0)
+        filesMenu.selectItem(at: 0)
+        toggled = []
+        table.deselectAll(nil)
+        refresh()
+        table.scroll(.zero)
+        window.makeFirstResponder(table)
+    }
+
+    /// Full tree again, with the folder that was focused selected.
+    @objc func exitFocus() {
+        guard let ix = index, focus != 0 else { return }
+        let node = focus
+        focus = 0
+        expanded.remove(0)   // for the root, the set means "closed"
+        var p = ix.parent[Int(node)]
+        while p > 0 { expanded.insert(p); p = ix.parent[Int(p)] }
+        expanded.insert(node)
+        table.deselectAll(nil)
+        refresh()
+        if activeVis == nil, let i = rows.firstIndex(where: { $0.node == node }) { select(i) }
     }
 
     @objc func toggleSelected() {
@@ -1350,7 +1444,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
     }
 
-    /// Enter or double-click: show the item in Finder.
+    /// Enter, or double-click on a file: show the item in Finder.
     /// For a folder blocked by macOS, open the privacy settings to give access.
     @objc func reveal() {
         guard let ix = index else { return }
@@ -1378,6 +1472,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         case #selector(NSResponder.moveLeft(_:)): return (browsing || field.stringValue.isEmpty) && arrow(-1)
         case #selector(NSResponder.moveRight(_:)): return (browsing || field.stringValue.isEmpty) && arrow(1)
         case #selector(NSResponder.cancelOperation(_:)):
+            if field.stringValue.isEmpty && !limits.isActive && deniedFilter == nil { exitFocus() }
             clearSearch()
             return true
         default: return false
@@ -1411,6 +1506,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     /// Open or close a folder, and keep it selected.
     private func toggle(_ node: Int32) {
+        if isFocusRoot(node) { return }
         if index?.unexplored[Int(node)] == true {
             explore(node)
             return
@@ -1429,21 +1525,23 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard let ix = index else { return }
         if let vis = activeVis {
             toggled = Set((1..<max(ix.count, 1)).filter { ix.isDir[$0] && vis[$0] & 1 != 0 }.map { Int32($0) })
+        } else if focus != 0 {
+            expanded = expanded.filter { !ix.isBelow($0, focus) }
         } else {
             expanded = ix.aboveHome.subtracting([0]).union([ix.homeNode])
         }
         table.deselectAll(nil)
-        rebuild(selecting: activeVis == nil ? ix.homeNode : 0)
+        rebuild(selecting: focus != 0 ? focus : activeVis == nil ? ix.homeNode : 0)
     }
 
     /// Build the lines again from the current results or tree, without a new search.
     private func rebuild(selecting node: Int32?) {
         guard let ix = index else { return }
         if let vis = activeVis {
-            rows = ix.rows(matches: vis, expanded: [], toggled: toggled, order: order, showHidden: showHidden)
+            rows = ix.rows(matches: vis, expanded: [], toggled: toggled, order: order, showHidden: showHidden, root: focus)
             matchRows = rows.indices.filter { rows[$0].matched }
         } else {
-            rows = ix.rows(matches: nil, expanded: expanded, order: order, showHidden: showHidden)
+            rows = ix.rows(matches: nil, expanded: expanded, order: order, showHidden: showHidden, root: focus)
         }
         table.reloadData()
         if let node, let i = rows.firstIndex(where: { $0.node == node }) { select(i) }
