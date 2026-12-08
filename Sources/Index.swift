@@ -418,7 +418,8 @@ final class Index {
     /// Case-sensitive: search the original names, which have no separator, so a hit that crosses two names is dropped.
     /// Whole word: the hit must start and end at a name limit or at a space, dot, dash or underscore.
     func match(_ query: String, caseSensitive: Bool = false, wholeWord: Bool = false,
-               showHidden: Bool = true, folders: Bool? = nil, limits: Limits = Limits()) -> (vis: [UInt8], hits: Int) {
+               showHidden: Bool = true, folders: Bool? = nil, limits: Limits = Limits(),
+               under: Int32 = 0) -> (vis: [UInt8], hits: Int) {
         let needle = Array((caseSensitive ? query : query.lowercased()).utf8)
         // With limits and no query, every item is a candidate.
         guard count > 0, !needle.isEmpty || limits.isActive else { return ([UInt8](repeating: 0, count: count), 0) }
@@ -461,7 +462,8 @@ final class Index {
 
         // `folders` true: only folders are results. false: only files. nil: both.
         if let folders { hitNodes = hitNodes.filter { isDir[Int($0)] == folders } }
-        if !showHidden { hitNodes = hitNodes.filter { !isInHidden($0) } }
+        if under != 0 { hitNodes = hitNodes.filter { isBelow($0, under) } }
+        if !showHidden { hitNodes = hitNodes.filter { !isInHidden($0, under: under) } }
         if limits.isActive { hitNodes = passing(hitNodes, limits) }
         return mark(hitNodes)
     }
@@ -505,10 +507,17 @@ final class Index {
     /// Hidden item: the name starts with a dot.
     private func isHidden(_ n: Int32) -> Bool { n > 0 && names[Int(nameOff[Int(n)])] == UInt8(ascii: ".") }
 
-    /// The item is hidden, or is inside a hidden folder.
-    private func isInHidden(_ n: Int32) -> Bool {
+    /// `n` is inside `folder`, at any level. A parent has a smaller number than its children.
+    func isBelow(_ n: Int32, _ folder: Int32) -> Bool {
         var p = n
-        while p > 0 {
+        while p > folder { p = parent[Int(p)] }
+        return p == folder && n != folder
+    }
+
+    /// The item is hidden, or is inside a hidden folder below `under`.
+    private func isInHidden(_ n: Int32, under: Int32 = 0) -> Bool {
+        var p = n
+        while p > 0 && p != under {
             if isHidden(p) { return true }
             p = parent[Int(p)]
         }
@@ -562,8 +571,9 @@ final class Index {
     /// With `matches`: only marked nodes. A folder that holds matches is open, the others are closed;
     /// `toggled` inverts this. A folder without matches, once opened, shows all its content.
     /// Without `matches`: the whole tree, open where `expanded` says.
+    /// `root`: first line of the list. A focused folder (not 0) is always open.
     func rows(matches: [UInt8]?, expanded: Set<Int32>, toggled: Set<Int32> = [], order: Order = .name,
-              showHidden: Bool = true) -> [Row] {
+              showHidden: Bool = true, root: Int32 = 0) -> [Row] {
         guard count > 0 else { return [] }
         var out: [Row] = []
         out.reserveCapacity(matches == nil ? 4096 : 65536)
@@ -573,14 +583,15 @@ final class Index {
             let isMatch = matches.map { $0[Int(n)] & 2 != 0 } ?? false
             out.append(Row(node: n, depth: depth, open: false, matched: isMatch))
             guard isDir[Int(n)] else { return }
+            let pinned = n == root && root != 0
             var onlyMarked = false
             if let m = matches {
                 var c = firstChild[Int(n)]
                 while c >= 0 && m[Int(c)] & 1 == 0 { c = nextSibling[Int(c)] }
                 onlyMarked = c >= 0
                 // The root stays closed when nothing matches.
-                if n == 0 ? (!onlyMarked || toggled.contains(n)) : (onlyMarked == toggled.contains(n)) { return }
-            } else if (n == 0) == expanded.contains(n) {   // the root is open by default: for it, the set means "closed"
+                if !pinned && (n == 0 ? (!onlyMarked || toggled.contains(n)) : (onlyMarked == toggled.contains(n))) { return }
+            } else if !pinned && (n == 0) == expanded.contains(n) {   // the root is open by default: for it, the set means "closed"
                 return
             }
             var children: [Int32] = []
@@ -592,7 +603,7 @@ final class Index {
             for child in sorted(children, by: order) { walk(child, depth + 1) }
             out[idx].open = true
         }
-        walk(0, 0)
+        walk(root, 0)
         return out
     }
 }
