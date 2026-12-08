@@ -172,9 +172,12 @@ final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
     var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
     var inset: CGFloat = 0    // space kept at both ends of a text that is cut
+    // Read-only status: plain text, no capsule. A capsule always means "you can click this".
+    enum Status { case dot, detail }   // dot: colored dot before the text. detail: "·" before the text.
+    var status: Status?
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: super.intrinsicContentSize.width + 16 - 2 * inset, height: 20)
+        NSSize(width: super.intrinsicContentSize.width + (status == nil ? 16 - 2 * inset : 0), height: 20)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { passthrough ? nil : super.hitTest(point) }
@@ -193,17 +196,28 @@ final class PillButton: NSButton {
         style.firstLineHeadIndent = inset
         style.headIndent = inset
         style.tailIndent = -inset
-        attributedTitle = NSAttributedString(string: text ?? "", attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: color == nil ? NSColor.secondaryLabelColor : NSColor.white,
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let title = NSMutableAttributedString(string: text ?? "", attributes: [
+            .font: font,
+            .foregroundColor: color == nil || status != nil ? NSColor.secondaryLabelColor : NSColor.white,
             .paragraphStyle: style,
         ])
+        if let status {
+            let mark = status == .dot ? "● " : "· "
+            let markColor = status == .dot ? color ?? .secondaryLabelColor : .tertiaryLabelColor
+            title.insert(NSAttributedString(string: mark, attributes: [
+                .font: font, .foregroundColor: markColor, .paragraphStyle: style,
+            ]), at: 0)
+        }
+        attributedTitle = title
         invalidateIntrinsicContentSize()
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        fill.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        if status == nil {
+            fill.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        }
         super.draw(dirtyRect)
     }
 }
@@ -675,12 +689,16 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             pill.target = self
             pill.action = #selector(toggleDenied(_:))
         }
-        // Status pills: first line of the header.
+        // Status pills: first line of the header. Plain status text first, then the clickable chips.
+        statePill.status = .dot
+        itemsPill.status = .detail
+        matchesPill.status = .detail
+        for pill in [statePill, itemsPill, matchesPill] { pill.passthrough = true }
         focusPill.target = self
         focusPill.inset = 8
         focusPill.action = #selector(exitFocus)
         focusPill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // a long path shortens
-        let bar = NSStackView(views: [statePill, focusPill, itemsPill, matchesPill, macPill, adminPill])
+        let bar = NSStackView(views: [statePill, itemsPill, matchesPill, focusPill, macPill, adminPill])
         bar.orientation = .horizontal
         bar.spacing = 6
         bar.alignment = .centerY
