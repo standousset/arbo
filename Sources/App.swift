@@ -709,7 +709,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         folderLabel.font = .systemFont(ofSize: 12)
         folderLabel.textColor = .secondaryLabelColor
         hintLabel.font = .systemFont(ofSize: 11)
-        hintLabel.textColor = .tertiaryLabelColor
+        hintLabel.textColor = .secondaryLabelColor
         for l in [titleLabel, counterLabel, folderLabel, hintLabel] {
             l.alignment = .center
             l.lineBreakMode = .byTruncatingMiddle
@@ -785,7 +785,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         content.addSubview(bottomLine)
         let keys = NSTextField(labelWithString: "↑↓ move   ←→ open   2×click focus   esc exit focus   ⏎ Finder   ⌘C copy")
         keys.font = .systemFont(ofSize: 11)
-        keys.textColor = .tertiaryLabelColor
+        keys.textColor = .secondaryLabelColor
         keys.alignment = .right
         keys.frame = NSRect(x: w - 36 - keysWidth, y: 6, width: keysWidth, height: 15)
         keys.autoresizingMask = [.minXMargin, .maxYMargin]
@@ -1549,7 +1549,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor,
         ])
         text.append(NSAttributedString(string: "esc", attributes: [
-            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.tertiaryLabelColor,
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor,
         ]))
         close.attributedTitle = text
         close.setAccessibilityLabel("Exit focus")
