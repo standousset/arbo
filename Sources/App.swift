@@ -424,6 +424,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     var index: Index?
     var focus: Int32 = 0           // folder shown as the top of the tree, 0: the full tree
+    var savedSearch: String?       // the search typed before the focus, put back when the focus ends
     var focusPath: String?         // kept while a new scan changes the node numbers
     var explored = Set<String>()   // paths of the on-request folders that the user opened
     var exploring = Set<Int32>()
@@ -471,6 +472,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         caseButton.bezelStyle = .rounded
         caseButton.attributedTitle = NSAttributedString(string: "Aa", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
         caseButton.toolTip = "Match case (off: capital and small letters are the same)"
+        caseButton.setAccessibilityLabel("Match case")
         caseButton.target = self
         caseButton.action = #selector(toggleCase)
         caseButton.frame = NSRect(x: w - 12 - 3 * caseWidth - 12, y: h - 68, width: caseWidth, height: 24)
@@ -483,6 +485,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             .underlineStyle: NSUnderlineStyle.single.rawValue,
         ])
         wordButton.toolTip = "Whole word (a word ends at a space, dot, dash or underscore)"
+        wordButton.setAccessibilityLabel("Whole word")
         wordButton.target = self
         wordButton.action = #selector(toggleWord)
         wordButton.frame = caseButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
@@ -491,6 +494,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let collapse = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
         collapse.bezelStyle = .rounded
         collapse.toolTip = "Collapse all folders (⌥⌘←)"
+        collapse.setAccessibilityLabel("Collapse all folders")
         collapse.frame = wordButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
         collapse.autoresizingMask = [.minXMargin, .minYMargin]
         content.addSubview(collapse)
@@ -499,6 +503,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         hiddenButton.state = showHidden ? .on : .off
         hiddenButton.image = showHidden ? Symbols.eye : Symbols.eyeSlash
         hiddenButton.toolTip = "Show hidden files and folders (⇧⌘.)"
+        hiddenButton.setAccessibilityLabel("Show hidden files and folders")
         hiddenButton.target = self
         hiddenButton.action = #selector(toggleHidden)
         let allWidth: CGFloat = 100
@@ -534,6 +539,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         content.addSubview(hiddenButton)
         sizeControl.setToolTip("Smaller text (⌘-)", forSegment: 0)
         sizeControl.setToolTip("Larger text (⌘+)", forSegment: 1)
+        // Segments show images only: the spoken name is the description of a private copy of the image.
+        for (i, name) in ["Smaller text", "Larger text"].enumerated() {
+            let image = sizeControl.image(forSegment: i)?.copy() as? NSImage
+            image?.accessibilityDescription = name
+            sizeControl.setImage(image, forSegment: i)
+        }
         sizeControl.target = self
         sizeControl.action = #selector(sizeClicked)
         sizeControl.frame = NSRect(x: hiddenButton.frame.minX - 8 - 76, y: h - 34, width: 76, height: 24)
@@ -542,6 +553,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         field.frame = NSRect(x: 12, y: h - 72, width: w - 24 - 3 * (caseWidth + 6) - 310, height: 32)
         field.autoresizingMask = [.width, .minYMargin]
         field.placeholderString = "Filter by name"
+        field.setAccessibilityLabel("Filter by name")
         field.font = .systemFont(ofSize: 15)
         field.focusRingType = .none
         field.delegate = self
@@ -552,6 +564,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         for (i, tip) in ["Folders in the results", "Files in the results"].enumerated() {
             kindControl.setSelected(true, forSegment: i)
             kindControl.setToolTip(tip, forSegment: i)
+            let image = kindControl.image(forSegment: i)?.copy() as? NSImage
+            image?.accessibilityDescription = tip
+            kindControl.setImage(image, forSegment: i)
         }
         kindControl.target = self
         kindControl.action = #selector(kindClicked)
@@ -564,6 +579,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             (sizeMenu, Controller.sizeChoices.map { $0.0 }, CGFloat(98), "Files and folders by size on disk")] {
             menu.addItems(withTitles: titles)
             menu.toolTip = tip
+            menu.setAccessibilityLabel(tip)
             menu.target = self
             menu.action = #selector(limitsChanged)
             menu.frame = NSRect(x: right - width, y: caseButton.frame.minY, width: width, height: 24)
@@ -1117,7 +1133,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc func queryChanged() { deniedFilter = nil; refresh() }
 
-    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; refresh() }
+    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; savedSearch = nil; refresh() }
 
     func refresh() {
         guard let ix = index else { return }
@@ -1268,6 +1284,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let atLeast = isPartial ? "≥ " : ""
             cell.toolTip = isPartial ? missingText(r.node) : nil
             if ix.denied[n] || ix.unexplored[n] {
+                cell.toolTip = ix.denied[n] ? (ix.macBlocked[n] ? "Unknown: blocked by macOS" : "Unknown: needs administrator")
+                    : "Unknown: not read yet. Press ⏎ to read this folder."
                 cell.total.stringValue = "?"   // blocked or not read: the value is not known
             } else if key == "size" {
                 cell.total.stringValue = atLeast + ix.size[n].formatted(.byteCount(style: .file, spellsOutZero: false))
@@ -1306,6 +1324,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         (cell.icon.image, cell.icon.contentTintColor) = icon(of: r.node, in: ix, hidden: hidden)
         cell.icon.alphaValue = (hidden && !isDenied) ? 0.5 : 1   // hidden items are dimmed, blocked ones are not
         cell.toolTip = isDenied ? (isMac ? "Blocked by macOS" : "Needs administrator")
+            : ix.unexplored[Int(r.node)] ? "Not read yet. Press ⏎ to read this folder."
             : ix.partial[Int(r.node)] ? missingText(r.node) : nil
         let scanning = exploring.contains(r.node)
         cell.icon.isHidden = scanning
@@ -1499,6 +1518,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
                     .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold))
                 let separator = NSImageView(image: chevron ?? NSImage())
+                separator.setAccessibilityElement(false)
                 separator.contentTintColor = .tertiaryLabelColor
                 crumbs.addView(separator, in: .leading)
             }
@@ -1514,6 +1534,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 .font: NSFont.systemFont(ofSize: 12, weight: last ? .semibold : .medium),
                 .foregroundColor: NSColor.labelColor,
             ])
+            button.setAccessibilityLabel(node == 0 ? "Whole tree" : last ? "Focused folder \(title)" : "Focus on \(title)")
             button.toolTip = last ? path : "Focus on \((ix.path(of: node) as NSString).abbreviatingWithTildeInPath)"
             button.cell?.lineBreakMode = .byTruncatingMiddle
             // Long path: the parents shorten first, the focused folder last.
@@ -1531,6 +1552,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.tertiaryLabelColor,
         ]))
         close.attributedTitle = text
+        close.setAccessibilityLabel("Exit focus")
         crumbs.addView(close, in: .trailing)
     }
 
@@ -1555,6 +1577,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func focusSelected() {
         let row = table.selectedRow
         guard row >= 0, row < rows.count else { return }
+        let typed = field.stringValue
+        if focus == 0 { savedSearch = typed.isEmpty ? nil : typed } else if !typed.isEmpty { savedSearch = typed }
         focus = rows[row].node
         deniedFilter = nil
         field.stringValue = ""   // show the content of the folder, not the search that found it
@@ -1577,6 +1601,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         while p > 0 { expanded.insert(p); p = ix.parent[Int(p)] }
         expanded.insert(node)
         table.deselectAll(nil)
+        if let search = savedSearch, field.stringValue.isEmpty {
+            field.stringValue = search   // the search that found the folder comes back
+            savedSearch = nil
+            refresh()
+            return
+        }
         refresh()
         if activeVis == nil, let i = rows.firstIndex(where: { $0.node == node }) { select(i) }
     }
