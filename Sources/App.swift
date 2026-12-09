@@ -629,6 +629,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
         column.width = w - 320
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        DispatchQueue.main.async { [weak self] in   // the name column takes the room left by the visible width, also at the narrowest window
+            guard let self, let clip = self.table.enclosingScrollView?.contentView else { return }
+            let others = files.width + sizes.width
+            column.width = max(column.minWidth, clip.bounds.width - others)
+        }
         table.autosaveName = "tree3"          // remember the column widths and the sort order
         table.autosaveTableColumns = true
         order = Controller.order(for: table.sortDescriptors.first)
@@ -758,7 +763,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         crumbs.alignment = .centerY
         crumbs.frame = NSRect(x: 12, y: h - 80 - Controller.crumbsHeight + 4, width: w - 24, height: Controller.crumbsHeight - 6)
         crumbs.autoresizingMask = [.width, .minYMargin]
-        crumbs.setClippingResistancePriority(.defaultLow, for: .horizontal)   // never makes the window wider
+        crumbs.setClippingResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)   // above the parents (480) and the focused folder (490): they shrink, nothing is cut; below the fixed frame: never makes the window wider
         crumbs.isHidden = true
         content.addSubview(crumbs)
         NSLayoutConstraint.activate([   // same line as the Scan button, at all window sizes
