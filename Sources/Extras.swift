@@ -40,28 +40,36 @@ func legendPanel() -> NSView {
         [(icon(Symbols.disk, .systemBlue), "The disk"),
          (icon(Symbols.folder, .systemBlue), "Folder, fully read"),
          (icon(Symbols.file, .secondaryLabelColor), "File"),
-         (icon(Symbols.hiddenFolder, .systemBlue, alpha: 0.5), "Hidden item (name starts with a dot)")],
-        [(icon(Symbols.partialFolder, .systemBlue), "Some content below is not read or is blocked"),
-         (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet: press ⏎ to read it"),
+         (icon(Symbols.hiddenFolder, .systemBlue, alpha: 0.5), "Hidden item (name starts\nwith a dot)")],
+        [(icon(Symbols.partialFolder, .systemBlue), "Some content below is not\nread or is blocked"),
+         (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet: press ⏎ to\nread it"),
          (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS"),
          (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")],
-        [(sign("≥"), "Minimum value: some content is not counted"),
+        [(sign("≥"), "Minimum value, partial count"),
          (sign("?"), "Unknown value")],
         [(sign("↑↓"), "Move"), (sign("←→"), "Close, open"), (sign("2×click"), "Focus on a folder"),
          (sign("esc"), "Exit focus, clear the search"), (sign("⏎"), "Show in Finder"), (sign("⌘C"), "Copy the path")],
     ]
-    let grid = NSGridView(views: groups.joined().map { [$0.0, NSTextField(labelWithString: $0.1)] })
-    var first = 0
-    for group in groups.dropLast() {
-        first += group.count
-        grid.row(at: first).topPadding = 10
+    // Three columns: the panel must fit above the bottom bar in the lowest window.
+    let columns = [[groups[0], groups[2]], [groups[1]], [groups[3]]].map { column -> NSGridView in
+        let grid = NSGridView(views: column.joined().map { [$0.0, NSTextField(labelWithString: $0.1)] })
+        var first = 0
+        for group in column.dropLast() {
+            first += group.count
+            grid.row(at: first).topPadding = 10
+        }
+        grid.columnSpacing = 10
+        grid.rowSpacing = 8
+        grid.rowAlignment = .none
+        grid.yPlacement = .center
+        grid.column(at: 0).xPlacement = .center
+        grid.setContentHuggingPriority(.required, for: .vertical)   // a short column does not stretch
+        return grid
     }
-    grid.columnSpacing = 10
-    grid.rowSpacing = 8
-    grid.rowAlignment = .none
-    grid.yPlacement = .center
-    grid.column(at: 0).xPlacement = .center
-    grid.translatesAutoresizingMaskIntoConstraints = false
+    let all = NSStackView(views: columns)
+    all.alignment = .top
+    all.spacing = 24
+    all.translatesAutoresizingMaskIntoConstraints = false
     let view = NSBox()
     view.boxType = .custom
     view.titlePosition = .noTitle
@@ -70,14 +78,14 @@ func legendPanel() -> NSView {
     view.cornerRadius = 8
     view.contentViewMargins = .zero
     let inner = view.contentView!
-    inner.addSubview(grid)
+    inner.addSubview(all)
     NSLayoutConstraint.activate([
-        grid.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: 14),
-        grid.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -14),
-        grid.topAnchor.constraint(equalTo: inner.topAnchor, constant: 12),
-        grid.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -12),
+        all.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: 14),
+        all.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -14),
+        all.topAnchor.constraint(equalTo: inner.topAnchor, constant: 12),
+        all.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -12),
     ])
-    let size = grid.fittingSize
+    let size = all.fittingSize
     view.setFrameSize(NSSize(width: size.width + 30, height: size.height + 26))
     return view
 }
@@ -171,7 +179,7 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
 
     static func filesTitle(_ l: Limits) -> String? {
         l.emptyFolders ? "Empty folders"
-            : range("Files", l.minFiles > 0 ? l.minFiles.formatted() : nil, l.maxFiles < .max ? l.maxFiles.formatted() : nil)
+            : range("Files", l.minFiles > 0 ? l.minFiles.grouped : nil, l.maxFiles < .max ? l.maxFiles.grouped : nil)
     }
 
     // MARK: Layout

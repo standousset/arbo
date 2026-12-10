@@ -1265,6 +1265,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let shown = (path as NSString).abbreviatingWithTildeInPath
         let step = inBatch ? " (\(batchTotal - batch.count) of \(batchTotal))" : ""
         setPill(statePill, "Scanning \(shown)…" + step, .systemOrange)
+        itemsPill.status = .detail   // the state has words again: "·" before the number of items
+        setPill(itemsPill, "\(ix.count.grouped) items")
+        itemsPill.isHidden = narrow
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let folder = Index.scan(rootPath: path, rootName: name, isHome: false, cancel: cancel) { found, _ in
                 DispatchQueue.main.async {
