@@ -68,6 +68,9 @@ func selftest() -> Bool {
         as [(String, String, Int64)] where FilterPanel.bytes(text, decimal: mark) != want {
         print("FAIL size separators: \(text) \(mark)"); ok = false
     }
+    for (text, mark) in [("1.500 GB", ","), ("1,500 GB", ".")] where FilterPanel.bytes(text, decimal: mark) != nil {
+        print("FAIL ambiguous size: \(text) \(mark)"); ok = false
+    }
     if ["1000", "1 000", "1,000", "1.000.000"].map(FilterPanel.wholeNumber) != [1000, 1000, 1000, 1_000_000] { print("FAIL file counts"); ok = false }
     for text in ["1.5", "2,5", "-1", "1,00", ""] where FilterPanel.wholeNumber(text) != nil { print("FAIL bad file count: \(text)"); ok = false }
     for text in ["", "MB", "2 XB", "-1", "1.2.3", "2 GBB"] where FilterPanel.bytes(text) != nil { print("FAIL bad size text: \(text)"); ok = false }

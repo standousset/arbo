@@ -155,6 +155,9 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         let unit = suffix.isEmpty ? units[2] : units.first { [$0.0.lowercased(), String($0.0.lowercased().prefix(1))].contains(suffix) }
         let thousands = decimal == "," ? "." : ","
         let whole = digits.prefix { String($0) != decimal }
+        // "1.500" in French, "1,500" in English: 1.5 or 1500? Refused. "1,000" is a plain thousand.
+        if whole == digits[...], whole.filter({ String($0) == thousands }).count == 1,
+           isGrouped(whole, thousands), !whole.hasSuffix("000") { return nil }
         if isGrouped(whole, thousands + "'’") {
             digits = whole.filter(\.isNumber) + digits.dropFirst(whole.count)
         }
