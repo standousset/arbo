@@ -47,7 +47,33 @@ func selftest() -> Bool {
     let many = ix.match("", limits: Limits(minFiles: 1))
     let manyNames = ix.rows(matches: many.vis, expanded: []).filter { $0.matched }.map { ix.name(of: $0.node) }
     if manyNames.contains("a") || !manyNames.contains("b") { print("FAIL files limit: \(manyNames)"); ok = false }
+    func dirs(_ l: Limits) -> Set<String> {
+        let m = ix.match("", limits: l).vis
+        return Set((1..<ix.count).filter { m[$0] & 2 != 0 }.map { ix.name(of: Int32($0)) })
+    }
+    let two = dirs(Limits(minFiles: 2, maxFiles: 2)), small = dirs(Limits(maxFiles: 1))
+    if two != ["a", "s"] || !small.isSuperset(of: ["b", "c", "d"]) || small.contains("locked") || small.contains("a") || small.contains("foo.txt") {
+        print("FAIL file range: \(two) \(small)"); ok = false
+    }
+    if ix.match("", limits: Limits(maxSize: -1)).hits != 0 { print("FAIL size maximum"); ok = false }
     if ix.match("foo", limits: Limits(minSize: 1 << 40)).hits != 0 { print("FAIL name with size limit"); ok = false }
+    // Sizes as typed in the filter fields. A number alone is in MB.
+    for (text, want) in [("500 MB", 500_000_000), ("2g", 2_000_000_000), ("1,5 GB", 1_500_000_000), ("10", 10_000_000),
+                         ("300kb", 300_000), ("0 B", 0)] as [(String, Int64)] where FilterPanel.bytes(text) != want {
+        print("FAIL size text: \(text)"); ok = false
+    }
+    // Thousands separators depend on the region. Without them a large value would silently become small.
+    for (text, mark, want) in [("1,000 MB", ".", 1_000_000_000), ("1,000 MB", ",", 1_000_000), ("1.000 MB", ",", 1_000_000_000),
+                               ("1.234 MB", ".", 1_234_000), ("1,234.5 kB", ".", 1_234_500), ("0,500 GB", ".", 500_000_000)]
+        as [(String, String, Int64)] where FilterPanel.bytes(text, decimal: mark) != want {
+        print("FAIL size separators: \(text) \(mark)"); ok = false
+    }
+    for (text, mark) in [("1.500 GB", ","), ("1,500 GB", ".")] where FilterPanel.bytes(text, decimal: mark) != nil {
+        print("FAIL ambiguous size: \(text) \(mark)"); ok = false
+    }
+    if ["1000", "1 000", "1,000", "1.000.000"].map(FilterPanel.wholeNumber) != [1000, 1000, 1000, 1_000_000] { print("FAIL file counts"); ok = false }
+    for text in ["1.5", "2,5", "-1", "1,00", ""] where FilterPanel.wholeNumber(text) != nil { print("FAIL bad file count: \(text)"); ok = false }
+    for text in ["", "MB", "2 XB", "-1", "1.2.3", "2 GBB"] where FilterPanel.bytes(text) != nil { print("FAIL bad size text: \(text)"); ok = false }
     let none = ix.match("zzz")
     if ix.rows(matches: none.vis, expanded: []).count != 1 { print("FAIL empty result"); ok = false }
     let full = ix.rows(matches: nil, expanded: []).map { ix.name(of: $0.node) }
@@ -147,6 +173,8 @@ func selftest() -> Bool {
     if dots.match("inside").hits != 1 || dots.match("inside", showHidden: false).hits != 0
         || dots.match("secret", showHidden: false).hits != 0 { print("FAIL hide in search"); ok = false }
     try! fm.removeItem(atPath: root + "/.dot"); try! fm.removeItem(atPath: root + "/s/.secret")
+    // A type filter alone, without a search, gives results
+    if ix.match("", folders: true).hits == 0 || ix.match("", folders: false).hits == 0 || ix.match("").hits != 0 { print("FAIL type filter alone"); ok = false }
     // The root can be closed, in the tree and in the results
     if names(ix.rows(matches: nil, expanded: [0])) != ["root"] { print("FAIL close root in tree"); ok = false }
     if names(ix.rows(matches: vis, expanded: [], toggled: [0])) != ["root"] { print("FAIL close root in results"); ok = false }

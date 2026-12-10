@@ -12,6 +12,8 @@ struct Row {
 struct Limits: Equatable {
     var minSize: Int64 = 0       // bytes
     var minFiles = 0             // files in a folder, at all levels
+    var maxSize = Int64.max      // bytes, `max`: no maximum
+    var maxFiles = Int.max       // `max`: no maximum
     var emptyFolders = false     // folders with no file at all
     var isActive: Bool { self != Limits() }
 }
@@ -565,8 +567,8 @@ final class Index {
                showHidden: Bool = true, folders: Bool? = nil, limits: Limits = Limits(),
                under: Int32 = 0) -> (vis: [UInt8], hits: Int) {
         let needle = Array((caseSensitive ? query : query.lowercased()).utf8)
-        // With limits and no query, every item is a candidate.
-        guard count > 0, !needle.isEmpty || limits.isActive else { return ([UInt8](repeating: 0, count: count), 0) }
+        // With a filter and no query, every item is a candidate.
+        guard count > 0, !needle.isEmpty || limits.isActive || folders != nil else { return ([UInt8](repeating: 0, count: count), 0) }
 
         let buffer = caseSensitive ? names : lower
         let offsets = caseSensitive ? nameOff : lowOff
@@ -621,7 +623,7 @@ final class Index {
             if limits.emptyFolders {
                 return isDir[n] && fileCount[n] == 0 && !partial[n] && !denied[n] && !unexplored[n]
             }
-            return reachesMinimums($0, limits)
+            return inRange($0, limits)
         }
         if limits.minSize == 0 && limits.minFiles == 0 { return found }   // empty folders: keep all
         var above = [Bool](repeating: false, count: count)   // a result is somewhere below
@@ -635,9 +637,16 @@ final class Index {
         return found.filter { !above[Int($0)] }
     }
 
-    func reachesMinimums(_ node: Int32, _ limits: Limits) -> Bool {
+    func inRange(_ node: Int32, _ limits: Limits) -> Bool {
         let n = Int(node)
-        return size[n] >= limits.minSize && (limits.minFiles == 0 || (isDir[n] && Int(fileCount[n]) >= limits.minFiles))
+        if limits.maxSize != .max || limits.maxFiles != .max {
+            // A partial or unread value is only a lower bound: it cannot be under a maximum for sure.
+            if partial[n] || denied[n] || unexplored[n] || size[n] > limits.maxSize { return false }
+        }
+        if limits.minFiles > 0 || limits.maxFiles != .max {   // a number of files is a filter on folders
+            if !isDir[n] || Int(fileCount[n]) < limits.minFiles || Int(fileCount[n]) > limits.maxFiles { return false }
+        }
+        return size[n] >= limits.minSize
     }
 
     /// Same marks as `match`, for the folders that could not be opened.
