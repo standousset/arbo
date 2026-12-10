@@ -99,6 +99,9 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     private let filesFields = [NSTextField(), NSTextField()]
     private let emptyFolders = NSButton(checkboxWithTitle: "Empty folders only", target: nil, action: nil)
     private let error = NSTextField(labelWithString: "")
+    private let hiddenBox = NSButton(checkboxWithTitle: "Hidden files", target: nil, action: nil)
+    /// Not part of `onChange`: the choice is saved, and it also applies without a search.
+    var onShowHidden: ((Bool) -> Void)?
     private let count = NSTextField(labelWithString: " ")
 
     init(_ limits: Limits, onlyFolders: Bool?, caseSensitive: Bool, wholeWord: Bool,
@@ -184,6 +187,9 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
             box.target = self
             box.action = #selector(nameChanged)
         }
+        hiddenBox.toolTip = "Files and folders whose name starts with a dot (⇧⌘.)"
+        hiddenBox.target = self
+        hiddenBox.action = #selector(hiddenChanged)
         emptyFolders.target = self
         emptyFolders.action = #selector(emptyChanged)
         error.font = .systemFont(ofSize: 11)
@@ -197,6 +203,7 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         let grid = NSGridView(views: [
             [caption("Name"), line([caseBox, wordBox])],
             [caption("Type"), kind],
+            [caption("Show"), hiddenBox],
             [caption("Size"), range(sizeFields, "Size")],
             [caption("Files"), range(filesFields, "Number of files")],
             [NSGridCell.emptyContentView, emptyFolders],
@@ -238,6 +245,10 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     func showCount(_ total: Int?) {
         count.stringValue = total.map { "\($0.grouped) " + ($0 == 1 ? "match" : "matches") } ?? " "
     }
+
+    func setShowHidden(_ on: Bool) { hiddenBox.state = on ? .on : .off }
+
+    @objc private func hiddenChanged() { onShowHidden?(hiddenBox.state == .on) }
 
     private func showError(_ text: String?) {
         error.stringValue = text ?? ""
@@ -289,6 +300,8 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         wholeWord = false
         show()
         changed()
+        setShowHidden(true)
+        hiddenChanged()
     }
 
     func controlTextDidChange(_ obj: Notification) { typed() }

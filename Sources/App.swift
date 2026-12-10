@@ -45,8 +45,6 @@ enum Symbols {
     static let unexploredFolder = make("questionmark.folder.fill", size: 13)
     static let collapse = make("rectangle.compress.vertical", size: 12, weight: .medium)
     static let removeFilter = make("xmark.circle.fill", size: 12)
-    static let eye = make("eye", size: 12, weight: .medium)
-    static let eyeSlash = make("eye.slash", size: 12, weight: .medium)
     static let noMatch = make("magnifyingglass", size: 40, weight: .light)
     // Orange badge on a blue folder
     static let partialDisk = badged("externaldrive.fill.badge.questionmark")   // no internal drive has this badge
@@ -200,13 +198,14 @@ final class PillButton: NSButton {
             .paragraphStyle: style,
         ])
         if let status, status != .plain {
-            let mark = status == .dot ? "● " : "· "
+            let mark = status == .dot ? (text == "" ? "●" : "● ") : "· "
             let markColor = status == .dot ? color ?? .secondaryLabelColor : .tertiaryLabelColor
             title.insert(NSAttributedString(string: mark, attributes: [
                 .font: font, .foregroundColor: markColor, .paragraphStyle: style,
             ]), at: 0)
         }
         attributedTitle = title
+        setAccessibilityLabel(status == .dot && text == "" ? "Ready" : nil)   // the green dot has no word
         invalidateIntrinsicContentSize()
     }
 
@@ -269,7 +268,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     var limits = Limits()          // size and number of files filters
     let filterPopover = NSPopover()
     var filtering: Bool { limits.isActive || onlyFolders != nil }
-    let hiddenButton = NSButton(title: "", target: nil, action: nil)   // show hidden items on / off
     var showHidden = UserDefaults.standard.object(forKey: "showHidden") as? Bool ?? true
     var activeLimits = Limits()   // limits of the results on screen (for the highlight)
     var activeWord = false   // word mode of the results on screen (for the highlight)
@@ -344,10 +342,12 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         } else if stale && exploring.isEmpty {
             setPill(statePill, "Not updated", .systemGray)
         } else if exploring.isEmpty {
-            setPill(statePill, "Ready", .systemGreen)
+            setPill(statePill, "", .systemGreen)   // the green dot alone: nothing to report
         } else {
             setPill(statePill, "Scanning…", .systemOrange)
         }
+        // No "·" after the dot alone.
+        itemsPill.status = !updating && !stale && exploring.isEmpty ? .plain : .detail
         setPill(itemsPill, "\(ix.count.grouped) items")
         itemsPill.isHidden = window.frame.width < Controller.narrowWidth
         setPill(matchesPill, matchPillText(), .systemBlue)
@@ -461,7 +461,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "ls"
+        window.title = "Arbo"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -470,7 +470,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
-        window.toolbarStyle = .unifiedCompact
+        window.toolbarStyle = .unified   // taller than the compact style
         window.setFrameAutosaveName("ls.main")
 
         let content = window.contentView!
@@ -479,14 +479,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         // Top of the content: the query line, the filter chips, then the results line.
         // View and scan controls are in the toolbar.
         let filterWidth: CGFloat = 90
-        hiddenButton.setButtonType(.pushOnPushOff)
-        hiddenButton.bezelStyle = .rounded
-        hiddenButton.state = showHidden ? .on : .off
-        hiddenButton.image = showHidden ? Symbols.eye : Symbols.eyeSlash
-        hiddenButton.toolTip = "Show hidden files and folders (⇧⌘.)"
-        hiddenButton.setAccessibilityLabel("Show hidden files and folders")
-        hiddenButton.target = self
-        hiddenButton.action = #selector(toggleHidden)
         scanAllButton.autoenablesItems = false
         scanAllButton.addItem(withTitle: "Scan")   // title of a pull-down button
         scanAllButton.item(at: 0)?.image = Symbols.refresh
@@ -786,11 +778,11 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     // MARK: Toolbar
 
-    private static let toolbarItems = ["textSize", "hidden", "scan"].map { NSToolbarItem.Identifier($0) }
     private static let narrowWidth: CGFloat = 900   // below it, the toolbar has no room for the number of items
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [NSToolbarItem.Identifier("status"), .flexibleSpace] + Controller.toolbarItems
+        // The disk on the left, view settings on the right. A space between two items gives each one its own shape.
+        [.init("scan"), .flexibleSpace, .init("textSize")]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -801,18 +793,17 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
         switch id.rawValue {
-        case "status":
-            let stack = NSStackView(views: [statePill, itemsPill, macPill, adminPill])
-            stack.spacing = 6
-            item.view = stack
-            item.label = "Status"
-            item.isBordered = false   // plain text: a capsule would look like a button
         case "textSize": item.view = sizeControl; item.label = "Text size"
-        case "hidden": item.view = hiddenButton; item.label = "Hidden items"
-        case "scan":
-            let stack = NSStackView(views: [scanAllButton, stopButton])   // one of the two is hidden
+        case "scan":   // what was read, and the action that reads it again
+            let line = NSBox()
+            line.boxType = .separator
+            line.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            let stack = NSStackView(views: [statePill, itemsPill, macPill, adminPill, line,
+                                            scanAllButton, stopButton])   // one of the last two is hidden
+            stack.spacing = 6
+            stack.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 4)
             item.view = stack
-            item.label = "Scan"
+            item.label = "Disk"
         default: return nil
         }
         return item
@@ -836,12 +827,14 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             self?.onlyFolders = only
             self?.filtersChanged()
         }
+        panel.setShowHidden(showHidden)
+        panel.onShowHidden = { [weak self] on in self?.setShowHidden(on) }
         panel.showCount(matchInfo?.total)
         filterPopover.contentViewController = panel
         filterPopover.show(relativeTo: filterButton.bounds, of: filterButton, preferredEdge: .maxY)
     }
 
-    /// The ✕ of a chip. Tag 0: size, 1: number of files, 2: type, 3: the blocked folders, 4: case, 5: word.
+    /// The ✕ of a chip. Tag 0: size, 1: number of files, 2: type, 3: the blocked folders, 4: case, 5: word, 6: hidden files.
     @objc func removeFilter(_ sender: NSButton) {
         switch sender.tag {
         case 0: limits.minSize = 0; limits.maxSize = .max
@@ -849,6 +842,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         case 2: onlyFolders = nil
         case 4: caseSensitive = false
         case 5: wholeWord = false
+        case 6: return setShowHidden(true)
         default: break
         }
         filtersChanged()
@@ -866,7 +860,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     }
 
     func updateChips() {
-        let state = "\(caseSensitive) \(wholeWord) \(limits) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
+        let state = "\(showHidden) \(caseSensitive) \(wholeWord) \(limits) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
         guard state != chipState else { return }
         chipState = state
         chipsBar.views.forEach { $0.removeFromSuperview() }
@@ -907,6 +901,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             ])
             chipsBar.addView(shape, in: .leading)
         }
+        if !showHidden { chip("No hidden files", tag: 6) }
         if caseSensitive { chip("Match case", tag: 4) }
         if wholeWord { chip("Whole word", tag: 5) }
         if let text = FilterPanel.sizeTitle(limits) { chip(text, tag: 0) }
@@ -1314,10 +1309,12 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         if row >= 0 && row < rows.count { select(row) }
     }
 
-    @objc func toggleHidden() {
-        showHidden = hiddenButton.state == .on
-        hiddenButton.image = showHidden ? Symbols.eye : Symbols.eyeSlash
-        UserDefaults.standard.set(showHidden, forKey: "showHidden")
+    /// The "Hidden files" box of the popover, its chip and the menu command. The choice is saved.
+    func setShowHidden(_ on: Bool) {
+        guard on != showHidden else { return }
+        showHidden = on
+        UserDefaults.standard.set(on, forKey: "showHidden")
+        (filterPopover.contentViewController as? FilterPanel)?.setShowHidden(on)
         if activeVis == nil {
             let row = table.selectedRow
             let node = row >= 0 && row < rows.count ? rows[row].node : nil
@@ -1326,9 +1323,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         } else {
             refresh()
         }
+        updateChips()
     }
 
-    /// Menu command: same as a click on the button.
     @objc func clearLimits() {
         limits = Limits()
         filtersChanged()
@@ -1336,7 +1333,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     @objc func includeAllKinds() { onlyFolders = nil; filtersChanged() }
 
-    @objc func hiddenCommand() { hiddenButton.performClick(nil) }
+    @objc func hiddenCommand() { setShowHidden(!showHidden) }
+    @objc func includeHidden() { setShowHidden(true) }
 
     @objc func ignoreCase() { caseSensitive = false; filtersChanged() }
 
@@ -1437,9 +1435,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
               + "their content is not in the search."
 
         // One button for each option that can hide a result.
-        var actions: [(String, NSButton)] = []
-        if !showHidden { actions.append(("Include hidden items", hiddenButton)) }
-        var buttons = actions.map { NSButton(title: $0.0, target: $0.1, action: #selector(NSButton.performClick(_:))) }
+        var buttons: [NSButton] = []
+        if !showHidden { buttons.append(NSButton(title: "Include hidden files", target: self, action: #selector(includeHidden))) }
         if caseSensitive { buttons.append(NSButton(title: "Ignore case", target: self, action: #selector(ignoreCase))) }
         if wholeWord { buttons.append(NSButton(title: "Search parts of words", target: self, action: #selector(searchParts))) }
         if onlyFolders != nil {
@@ -2037,7 +2034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let stop = NSMenuItem(title: "Stop Scan", action: #selector(Controller.stopScanAll), keyEquivalent: "")
         stop.target = controller
         appMenu.addItem(stop)
-        appMenu.addItem(withTitle: "Quit ls", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Arbo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()
