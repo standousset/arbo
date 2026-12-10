@@ -779,10 +779,13 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         legendButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(legendButton)
         legend.isHidden = true
-        let size = legend.frame.size
-        legend.frame = NSRect(x: w - 12 - size.width, y: 32, width: size.width, height: size.height)
-        legend.autoresizingMask = [.minXMargin, .maxYMargin]
+        legend.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(legend)   // last view: above all the others
+        NSLayoutConstraint.activate([
+            legend.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            legend.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -32),
+            legend.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 8),
+        ])
         layoutTop()
         updatePills()
     }
@@ -1550,7 +1553,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let hidden = name.hasPrefix(".")
         let isMac = isDenied && ix.macBlocked[Int(r.node)]
         (cell.icon.image, cell.icon.contentTintColor) = icon(of: r.node, in: ix, hidden: hidden)
-        cell.icon.alphaValue = (hidden && !isDenied) ? 0.5 : 1   // hidden items are dimmed, blocked ones are not
+        cell.icon.alphaValue = (hidden && !isDenied) ? hiddenIconAlpha : 1   // hidden items are dimmed, blocked ones are not
         cell.toolTip = isDenied ? (isMac ? "Blocked by macOS" : "Needs administrator")
             : ix.unexplored[Int(r.node)] ? "Not read yet. Press ⏎ to read this folder."
             : ix.partial[Int(r.node)] ? missingText(r.node) : nil

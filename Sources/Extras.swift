@@ -22,7 +22,28 @@ final class StickyView: NSView {
     }
 }
 
-/// The meaning of the icons and signs of the tree.
+/// A clip view that keeps its content at the top.
+private final class TopClipView: NSClipView {
+    override var isFlipped: Bool { true }
+}
+
+/// The scroll view of the legend. Each time the legend opens, it starts at the top and shows its scroller.
+private final class LegendScrollView: NSScrollView {
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        scrollerStyle = .overlay   // the system can reset it; a classic scroller would take width from the text
+        DispatchQueue.main.async {   // after the layout, which gives the height
+            self.contentView.scroll(to: .zero)
+            self.reflectScrolledClipView(self.contentView)
+            self.flashScrollers()   // shows that a low window hides some rows
+        }
+    }
+}
+
+/// Opacity of the icon of a hidden item, in the tree and in the legend.
+let hiddenIconAlpha: CGFloat = 0.7
+
+/// The meaning of the icons and signs of the tree. One column, which scrolls in a low window.
 func legendPanel() -> NSView {
     func icon(_ image: NSImage?, _ color: NSColor, alpha: CGFloat = 1) -> NSView {
         let view = NSImageView(image: image ?? NSImage())
@@ -35,41 +56,53 @@ func legendPanel() -> NSView {
         label.textColor = .secondaryLabelColor
         return label
     }
-    // Groups: kinds of items, reading status from complete to blocked, signs in the columns.
-    let groups: [[(NSView, String)]] = [
-        [(icon(Symbols.disk, .systemBlue), "The disk"),
-         (icon(Symbols.folder, .systemBlue), "Folder, fully read"),
-         (icon(Symbols.file, .secondaryLabelColor), "File"),
-         (icon(Symbols.hiddenFolder, .systemBlue, alpha: 0.5), "Hidden item (name starts\nwith a dot)")],
-        [(icon(Symbols.partialFolder, .systemBlue), "Some content below is not\nread or is blocked"),
-         (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet: press ⏎ to\nread it"),
-         (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS"),
-         (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")],
-        [(sign("≥"), "Minimum value, partial count"),
-         (sign("?"), "Unknown value")],
-        [(sign("↑↓"), "Move"), (sign("←→"), "Close, open"), (sign("2×click"), "Focus on a folder"),
-         (sign("esc"), "Exit focus, clear the search"), (sign("⏎"), "Show in Finder"), (sign("⌘C"), "Copy the path")],
+    // Icons: hidden items, then the reading status from partial to blocked. The disk, folder and file icons
+    // need no words.
+    let sections: [(title: String, groups: [[(NSView, String)]])] = [
+        ("Icons",
+         [[(icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)"),
+           (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file")],
+          [(icon(Symbols.partialFolder, .systemBlue), "Partly read"),
+           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet"),
+           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS (⏎ opens Settings)"),
+           (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")]]),
+        ("Signs",
+         [[(sign("≥"), "Minimum value, partial count"), (sign("?"), "Unknown value")]]),
+        ("Keys",
+         [[(sign("↑↓"), "Move"), (sign("←→"), "Close, open"), (sign("2×click"), "Focus on a folder"),
+           (sign("esc"), "Exit focus, clear the search"), (sign("⏎"), "Read the folder, or show in Finder"),
+           (sign("⌘C"), "Copy the path")]]),
     ]
-    // Three columns: the panel must fit above the bottom bar in the lowest window.
-    let columns = [[groups[0], groups[2]], [groups[1]], [groups[3]]].map { column -> NSGridView in
-        let grid = NSGridView(views: column.joined().map { [$0.0, NSTextField(labelWithString: $0.1)] })
-        var first = 0
-        for group in column.dropLast() {
-            first += group.count
-            grid.row(at: first).topPadding = 10
+    let grid = NSGridView()
+    for section in sections {
+        let title = NSTextField(labelWithString: section.title)
+        title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+        title.textColor = .secondaryLabelColor
+        let header = grid.addRow(with: [title, NSGridCell.emptyContentView])
+        header.mergeCells(in: NSRange(location: 0, length: 2))
+        header.cell(at: 0).xPlacement = .leading
+        if grid.numberOfRows > 1 { header.topPadding = 8 }
+        for (n, group) in section.groups.enumerated() {
+            for (i, entry) in group.enumerated() {
+                let row = grid.addRow(with: [entry.0, NSTextField(labelWithString: entry.1)])
+                if n > 0 && i == 0 { row.topPadding = 6 }
+            }
         }
-        grid.columnSpacing = 10
-        grid.rowSpacing = 8
-        grid.rowAlignment = .none
-        grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .center
-        grid.setContentHuggingPriority(.required, for: .vertical)   // a short column does not stretch
-        return grid
     }
-    let all = NSStackView(views: columns)
-    all.alignment = .top
-    all.spacing = 24
-    all.translatesAutoresizingMaskIntoConstraints = false
+    grid.columnSpacing = 10
+    grid.rowSpacing = 8
+    grid.rowAlignment = .none
+    grid.yPlacement = .center
+    grid.column(at: 0).xPlacement = .center
+    let size = grid.fittingSize
+    grid.frame = NSRect(origin: .zero, size: size)
+    let scroll = LegendScrollView()
+    scroll.contentView = TopClipView()   // a low window shows the start of the list
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.documentView = grid
+    scroll.translatesAutoresizingMaskIntoConstraints = false
     let view = NSBox()
     view.boxType = .custom
     view.titlePosition = .noTitle
@@ -78,15 +111,18 @@ func legendPanel() -> NSView {
     view.cornerRadius = 8
     view.contentViewMargins = .zero
     let inner = view.contentView!
-    inner.addSubview(all)
+    inner.addSubview(scroll)
+    // The full height where the window allows it: the constraints of the caller can reduce it.
+    let height = scroll.heightAnchor.constraint(equalToConstant: size.height)
+    height.priority = .defaultLow
     NSLayoutConstraint.activate([
-        all.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: 14),
-        all.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -14),
-        all.topAnchor.constraint(equalTo: inner.topAnchor, constant: 12),
-        all.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -12),
+        scroll.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: 14),
+        scroll.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -14),
+        scroll.topAnchor.constraint(equalTo: inner.topAnchor, constant: 12),
+        scroll.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -12),
+        scroll.widthAnchor.constraint(equalToConstant: size.width),
+        height,
     ])
-    let size = all.fittingSize
-    view.setFrameSize(NSSize(width: size.width + 30, height: size.height + 26))
     return view
 }
 
