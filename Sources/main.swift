@@ -57,6 +57,12 @@ func selftest() -> Bool {
     }
     if ix.match("", limits: Limits(maxSize: -1)).hits != 0 { print("FAIL size maximum"); ok = false }
     if ix.match("foo", limits: Limits(minSize: 1 << 40)).hits != 0 { print("FAIL name with size limit"); ok = false }
+    // Sizes as typed in the filter fields. A number alone is in MB.
+    for (text, want) in [("500 MB", 500_000_000), ("2g", 2_000_000_000), ("1,5 GB", 1_500_000_000), ("10", 10_000_000),
+                         ("300kb", 300_000), ("0 B", 0)] as [(String, Int64)] where FilterPanel.bytes(text) != want {
+        print("FAIL size text: \(text)"); ok = false
+    }
+    for text in ["", "MB", "2 XB", "-1", "1.2.3", "2 GBB"] where FilterPanel.bytes(text) != nil { print("FAIL bad size text: \(text)"); ok = false }
     let none = ix.match("zzz")
     if ix.rows(matches: none.vis, expanded: []).count != 1 { print("FAIL empty result"); ok = false }
     let full = ix.rows(matches: nil, expanded: []).map { ix.name(of: $0.node) }

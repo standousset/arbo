@@ -84,9 +84,9 @@ func legendPanel() -> NSView {
 
 /// Content of the filter popover: all the filters together. Each change applies at once.
 final class FilterPanel: NSViewController, NSTextFieldDelegate {
-    private static let units: [(String, Int64)] = [("kB", 1_000), ("MB", 1_000_000), ("GB", 1_000_000_000)]
-    private static let sizeShortcuts: [Int64] = [10_000_000, 100_000_000, 1_000_000_000]
-    private static let filesShortcuts = [100, 1000]
+    /// A typed unit is "MB" or "M", in any case. No unit means megabytes.
+    private static let units: [(String, Int64)] = [("B", 1), ("kB", 1_000), ("MB", 1_000_000),
+                                                   ("GB", 1_000_000_000), ("TB", 1_000_000_000_000)]
     private var limits: Limits
     private var onlyFolders: Bool?
     private var caseSensitive: Bool
@@ -96,10 +96,10 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     private let wordBox = NSButton(checkboxWithTitle: "Whole word", target: nil, action: nil)
     private let kind = NSSegmentedControl(labels: ["All", "Folders", "Files"], trackingMode: .selectOne, target: nil, action: nil)
     private let sizeFields = [NSTextField(), NSTextField()]
-    private let unitMenus = [NSPopUpButton(), NSPopUpButton()]
     private let filesFields = [NSTextField(), NSTextField()]
     private let emptyFolders = NSButton(checkboxWithTitle: "Empty folders only", target: nil, action: nil)
-    private let error = NSTextField(labelWithString: " ")
+    private let error = NSTextField(labelWithString: "")
+    private let count = NSTextField(labelWithString: " ")
 
     init(_ limits: Limits, onlyFolders: Bool?, caseSensitive: Bool, wholeWord: Bool,
          onChange: @escaping (Limits, Bool?, Bool, Bool) -> Void) {
@@ -114,15 +114,20 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
 
     // MARK: Texts
 
-    /// The number and the unit that show a size: the largest unit that is not above it.
-    private static func split(_ bytes: Int64) -> (String, Int) {
-        let i = units.lastIndex { bytes >= $0.1 } ?? 0
-        return ((Double(bytes) / Double(units[i].1)).formatted(.number.grouping(.never)), i)
+    /// The size in the largest unit that is not above it.
+    static func sizeText(_ bytes: Int64) -> String {
+        let (unit, factor) = units.last { bytes >= $0.1 } ?? units[2]
+        return (Double(bytes) / Double(factor)).formatted(.number.grouping(.never)) + " " + unit
     }
 
-    private static func sizeText(_ bytes: Int64) -> String {
-        let (number, unit) = split(bytes)
-        return number + " " + units[unit].0
+    /// "500 MB", "2g", "1,5 GB". nil: not a size.
+    static func bytes(_ text: String) -> Int64? {
+        let text = text.filter { !$0.isWhitespace }.lowercased().replacingOccurrences(of: ",", with: ".")
+        let digits = text.prefix { $0.isNumber || $0 == "." }
+        let suffix = String(text.dropFirst(digits.count))
+        let unit = suffix.isEmpty ? units[2] : units.first { [$0.0.lowercased(), String($0.0.lowercased().prefix(1))].contains(suffix) }
+        guard let unit, let n = Double(digits), n < 1e6 else { return nil }
+        return Int64((n * Double(unit.1)).rounded())
     }
 
     private static func range(_ name: String, _ low: String?, _ high: String?) -> String? {
@@ -147,29 +152,10 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     // MARK: Layout
 
     override func loadView() {
-        func title(_ text: String) -> NSTextField {
+        func caption(_ text: String) -> NSTextField {
             let label = NSTextField(labelWithString: text)
-            label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            label.textColor = .secondaryLabelColor
             return label
-        }
-        func field(_ f: NSTextField, _ name: String) {
-            f.placeholderString = "No limit"
-            f.alignment = .right
-            f.delegate = self
-            f.widthAnchor.constraint(equalToConstant: 84).isActive = true
-            f.setAccessibilityLabel(name)
-        }
-        func shortcuts(_ titles: [String], _ action: Selector) -> NSStackView {
-            let buttons = titles.enumerated().map { i, text in
-                let b = NSButton(title: text, target: self, action: action)
-                b.controlSize = .small
-                b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-                b.tag = i
-                return b
-            }
-            let row = NSStackView(views: buttons)
-            row.spacing = 6
-            return row
         }
         func line(_ views: [NSView]) -> NSStackView {
             let row = NSStackView(views: views)
@@ -177,18 +163,21 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
             row.alignment = .firstBaseline
             return row
         }
+        func range(_ fields: [NSTextField], _ name: String) -> NSStackView {
+            for (i, f) in fields.enumerated() {
+                f.placeholderString = ["min", "max"][i]
+                f.alignment = .right
+                f.delegate = self
+                f.widthAnchor.constraint(equalToConstant: 84).isActive = true
+                f.setAccessibilityLabel(name + [" minimum", " maximum"][i])
+            }
+            return line([fields[0], caption("–"), fields[1]])
+        }
 
         kind.target = self
         kind.action = #selector(kindChanged)
         kind.setAccessibilityLabel("Type")
-        for i in 0..<2 {
-            field(sizeFields[i], ["Size from", "Size to"][i])
-            field(filesFields[i], ["Number of files from", "Number of files to"][i])
-            unitMenus[i].addItems(withTitles: FilterPanel.units.map { $0.0 })
-            unitMenus[i].target = self
-            unitMenus[i].action = #selector(typed)
-            unitMenus[i].setAccessibilityLabel(["Unit of size from", "Unit of size to"][i])
-        }
+        sizeFields.forEach { $0.toolTip = "For example 500 MB or 2 GB. A number alone is in MB." }
         caseBox.toolTip = "Off: capital and small letters are the same"
         wordBox.toolTip = "A word ends at a space, dot, dash or underscore"
         for box in [caseBox, wordBox] {
@@ -199,26 +188,34 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         emptyFolders.action = #selector(emptyChanged)
         error.font = .systemFont(ofSize: 11)
         error.textColor = .systemRed
+        error.isHidden = true
+        count.textColor = .secondaryLabelColor
         let clear = NSButton(title: "Clear all", target: self, action: #selector(clearAll))
+        clear.isBordered = false
+        clear.contentTintColor = .controlAccentColor
 
-        let sizes = NSGridView(views: [[NSTextField(labelWithString: "from"), sizeFields[0], unitMenus[0]],
-                                       [NSTextField(labelWithString: "to"), sizeFields[1], unitMenus[1]]])
-        sizes.rowAlignment = .firstBaseline
-        sizes.setContentHuggingPriority(.required, for: .horizontal)   // else the columns spread to the widest line
-        sizes.column(at: 0).xPlacement = .trailing
-        let files = line([NSTextField(labelWithString: "from"), filesFields[0], NSTextField(labelWithString: "to"), filesFields[1]])
-
-        let stack = NSStackView(views: [
-            title("Name"), line([caseBox, wordBox]),
-            title("Type"), kind,
-            title("Size"), sizes, shortcuts(FilterPanel.sizeShortcuts.map { "> " + FilterPanel.sizeText($0) }, #selector(sizeShortcut(_:))),
-            title("Number of files"), files, shortcuts(FilterPanel.filesShortcuts.map { "> " + $0.formatted() }, #selector(filesShortcut(_:))),
-            emptyFolders, error, clear,
+        let grid = NSGridView(views: [
+            [caption("Name"), line([caseBox, wordBox])],
+            [caption("Type"), kind],
+            [caption("Size"), range(sizeFields, "Size")],
+            [caption("Files"), range(filesFields, "Number of files")],
+            [NSGridCell.emptyContentView, emptyFolders],
         ])
+        grid.rowAlignment = .firstBaseline
+        grid.rowSpacing = 10
+        grid.columnSpacing = 10
+        grid.setContentHuggingPriority(.required, for: .horizontal)
+
+        let separator = NSBox()
+        separator.boxType = .separator
+        let footer = NSStackView()
+        footer.addView(count, in: .leading)
+        footer.addView(clear, in: .trailing)
+
+        let stack = NSStackView(views: [grid, error, separator, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
-        for v in [stack.views[1], kind, stack.views[6]] as [NSView] { stack.setCustomSpacing(18, after: v) }
+        stack.spacing = 10
         // Margins as constraints: the insets of a stack view do not hold the widest line off the edge.
         stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
@@ -227,12 +224,26 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
-            stack.widthAnchor.constraint(greaterThanOrEqualTo: files.widthAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+            stack.widthAnchor.constraint(equalTo: grid.widthAnchor),
+            separator.widthAnchor.constraint(equalTo: grid.widthAnchor),
+            footer.widthAnchor.constraint(equalTo: grid.widthAnchor),
         ])
         view = content
         show()
         preferredContentSize = content.fittingSize   // else the popover is much too tall
+    }
+
+    /// The number of results of the current search. nil: no search.
+    func showCount(_ total: Int?) {
+        count.stringValue = total.map { "\($0.grouped) " + ($0 == 1 ? "match" : "matches") } ?? " "
+    }
+
+    private func showError(_ text: String?) {
+        error.stringValue = text ?? ""
+        guard error.isHidden != (text == nil) else { return }
+        error.isHidden = text == nil
+        preferredContentSize = view.fittingSize
     }
 
     /// Put the current filters in the controls.
@@ -240,16 +251,13 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         caseBox.state = caseSensitive ? .on : .off
         wordBox.state = wholeWord ? .on : .off
         kind.selectedSegment = onlyFolders == nil ? 0 : onlyFolders == true ? 1 : 2
-        for (i, bytes) in [limits.minSize > 0 ? limits.minSize : nil, limits.maxSize < .max ? limits.maxSize : nil].enumerated() {
-            let (number, unit) = bytes.map(FilterPanel.split) ?? ("", 1)
-            sizeFields[i].stringValue = number
-            unitMenus[i].selectItem(at: unit)
-        }
+        sizeFields[0].stringValue = limits.minSize > 0 ? FilterPanel.sizeText(limits.minSize) : ""
+        sizeFields[1].stringValue = limits.maxSize < .max ? FilterPanel.sizeText(limits.maxSize) : ""
         filesFields[0].stringValue = limits.minFiles > 0 ? String(limits.minFiles) : ""
         filesFields[1].stringValue = limits.maxFiles < .max ? String(limits.maxFiles) : ""
         emptyFolders.state = limits.emptyFolders ? .on : .off
         filesFields.forEach { $0.isEnabled = !limits.emptyFolders }
-        error.stringValue = " "
+        showError(nil)
     }
 
     // MARK: Changes
@@ -274,21 +282,6 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         changed()
     }
 
-    @objc private func sizeShortcut(_ sender: NSButton) {
-        limits.minSize = FilterPanel.sizeShortcuts[sender.tag]
-        limits.maxSize = .max
-        show()
-        changed()
-    }
-
-    @objc private func filesShortcut(_ sender: NSButton) {
-        limits.minFiles = FilterPanel.filesShortcuts[sender.tag] + 1   // "> 100": 101 or more
-        limits.maxFiles = .max
-        limits.emptyFolders = false
-        show()
-        changed()
-    }
-
     @objc private func clearAll() {
         limits = Limits()
         onlyFolders = nil
@@ -302,31 +295,28 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
 
     /// Read the fields. While a value is wrong, the filters stay as they were.
     @objc private func typed() {
-        func number(_ field: NSTextField, unit: Int64?) -> Int64?? {
-            var text = field.stringValue.filter { !$0.isWhitespace }
+        func read<T>(_ field: NSTextField, _ parse: (String) -> T?) -> T?? {
+            let text = field.stringValue.filter { !$0.isWhitespace }
             if text.isEmpty { return .some(nil) }
-            guard let unit else {
-                text.removeAll { ",.'".contains($0) }   // digit grouping
-                guard let n = Int64(text), n >= 0 else { return nil }
-                return n
-            }
-            guard let n = Double(text.replacingOccurrences(of: ",", with: ".")), n >= 0, n < 1e9 else { return nil }
-            return Int64((n * Double(unit)).rounded())
+            return parse(text).map { .some($0) }
         }
-        let size = unitMenus.map { FilterPanel.units[$0.indexOfSelectedItem].1 }
-        guard let minSize = number(sizeFields[0], unit: size[0]), let maxSize = number(sizeFields[1], unit: size[1]),
-              let minFiles = number(filesFields[0], unit: nil), let maxFiles = number(filesFields[1], unit: nil) else {
-            error.stringValue = "Enter a number."
-            return
+        func number(_ text: String) -> Int? {
+            Int(text.filter { !",.'".contains($0) }).flatMap { $0 >= 0 ? $0 : nil }   // digit grouping
         }
-        if let a = minSize, let b = maxSize, a > b { error.stringValue = "Size: “from” is larger than “to”."; return }
-        if let a = minFiles, let b = maxFiles, a > b { error.stringValue = "Files: “from” is larger than “to”."; return }
-        error.stringValue = " "
+        guard let minSize = read(sizeFields[0], FilterPanel.bytes), let maxSize = read(sizeFields[1], FilterPanel.bytes) else {
+            return showError("Size: enter a value such as 500 MB.")
+        }
+        guard let minFiles = read(filesFields[0], number), let maxFiles = read(filesFields[1], number) else {
+            return showError("Files: enter a number.")
+        }
+        if let a = minSize, let b = maxSize, a > b { return showError("Size: min is larger than max.") }
+        if let a = minFiles, let b = maxFiles, a > b { return showError("Files: min is larger than max.") }
+        showError(nil)
         var new = limits
         new.minSize = minSize ?? 0
         new.maxSize = maxSize ?? .max
-        new.minFiles = minFiles.map { Int($0) } ?? 0
-        new.maxFiles = maxFiles.map { Int($0) } ?? .max
+        new.minFiles = minFiles ?? 0
+        new.maxFiles = maxFiles ?? .max
         guard new != limits else { return }
         limits = new
         changed()

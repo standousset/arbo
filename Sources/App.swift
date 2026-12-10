@@ -11,7 +11,7 @@ enum TextSize {
     static var scale: CGFloat { points / normal }
 }
 
-private extension Int {
+extension Int {
     /// Number with a full space between digit groups. The system uses a narrow one in some languages (French).
     var grouped: String { formatted().replacingOccurrences(of: "\u{202F}", with: "\u{00A0}") }
 }
@@ -350,6 +350,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         }
         setPill(itemsPill, "\(ix.count.grouped) items")
         setPill(matchesPill, matchPillText(), .systemBlue)
+        (filterPopover.contentViewController as? FilterPanel)?.showCount(matchInfo?.total)
         setDeniedPill(macPill, mac: true, count: ix.macBlockedCount)
         setDeniedPill(adminPill, mac: false, count: ix.deniedCount - ix.macBlockedCount)
     }
@@ -821,14 +822,16 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     /// The popover stays on the button: the chips are built again at each change.
     @objc func showFilters() {
-        filterPopover.contentViewController = FilterPanel(limits, onlyFolders: onlyFolders, caseSensitive: caseSensitive,
-                                                          wholeWord: wholeWord) { [weak self] limits, only, cs, ww in
+        let panel = FilterPanel(limits, onlyFolders: onlyFolders, caseSensitive: caseSensitive,
+                                wholeWord: wholeWord) { [weak self] limits, only, cs, ww in
             self?.caseSensitive = cs
             self?.wholeWord = ww
             self?.limits = limits
             self?.onlyFolders = only
             self?.filtersChanged()
         }
+        panel.showCount(matchInfo?.total)
+        filterPopover.contentViewController = panel
         filterPopover.show(relativeTo: filterButton.bounds, of: filterButton, preferredEdge: .maxY)
     }
 
@@ -865,7 +868,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             let value: NSControl
             if opens {
                 let button = NSButton(title: title, target: self, action: #selector(showFilters))
-                button.bezelStyle = .rounded
+                button.isBordered = false
                 value = button
             } else {
                 value = NSTextField(labelWithString: title)
@@ -878,9 +881,25 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             close.toolTip = "Remove this filter"
             close.setAccessibilityLabel("Remove filter \(title)")
             let pair = NSStackView(views: [value, close])
-            pair.spacing = 3
+            pair.spacing = 6
+            pair.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 5)
             pair.setHuggingPriority(.required, for: .horizontal)   // else the first chip stretches
-            chipsBar.addView(pair, in: .leading)
+            // One rounded shape holds the text and its ✕. A box follows light and dark mode.
+            let shape = NSBox()
+            shape.boxType = .custom
+            shape.borderWidth = 0
+            shape.cornerRadius = 7
+            shape.fillColor = .quaternaryLabelColor
+            shape.contentViewMargins = .zero
+            pair.translatesAutoresizingMaskIntoConstraints = false
+            shape.addSubview(pair)
+            NSLayoutConstraint.activate([
+                pair.leadingAnchor.constraint(equalTo: shape.leadingAnchor),
+                pair.trailingAnchor.constraint(equalTo: shape.trailingAnchor),
+                pair.centerYAnchor.constraint(equalTo: shape.centerYAnchor),
+                shape.heightAnchor.constraint(equalToConstant: 24),
+            ])
+            chipsBar.addView(shape, in: .leading)
         }
         if caseSensitive { chip("Match case", tag: 4) }
         if wholeWord { chip("Whole word", tag: 5) }
