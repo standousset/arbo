@@ -47,6 +47,15 @@ func selftest() -> Bool {
     let many = ix.match("", limits: Limits(minFiles: 1))
     let manyNames = ix.rows(matches: many.vis, expanded: []).filter { $0.matched }.map { ix.name(of: $0.node) }
     if manyNames.contains("a") || !manyNames.contains("b") { print("FAIL files limit: \(manyNames)"); ok = false }
+    func dirs(_ l: Limits) -> Set<String> {
+        let m = ix.match("", limits: l).vis
+        return Set((1..<ix.count).filter { m[$0] & 2 != 0 }.map { ix.name(of: Int32($0)) })
+    }
+    let two = dirs(Limits(minFiles: 2, maxFiles: 2)), small = dirs(Limits(maxFiles: 1))
+    if two != ["a", "s"] || !small.isSuperset(of: ["b", "c", "d"]) || small.contains("locked") || small.contains("a") || small.contains("foo.txt") {
+        print("FAIL file range: \(two) \(small)"); ok = false
+    }
+    if ix.match("", limits: Limits(maxSize: -1)).hits != 0 { print("FAIL size maximum"); ok = false }
     if ix.match("foo", limits: Limits(minSize: 1 << 40)).hits != 0 { print("FAIL name with size limit"); ok = false }
     let none = ix.match("zzz")
     if ix.rows(matches: none.vis, expanded: []).count != 1 { print("FAIL empty result"); ok = false }

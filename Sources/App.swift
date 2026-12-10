@@ -261,8 +261,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     var caseSensitive = false
     let wordButton = NSButton(title: "ab", target: nil, action: nil)   // whole word on / off
     var wholeWord = false
-    var sizeChoice = 0             // index in `sizeChoices`, 0: no filter
-    var filesChoice = 0            // index in `filesChoices`, 0: no filter
     /// true: only folders in the results. false: only files. nil: both.
     var onlyFolders: Bool?
     let addFilterButton = NSPopUpButton(frame: .zero, pullsDown: true)
@@ -270,14 +268,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     var chipState = ""
     let resultsBar = NSView()      // line above the tree: location on the left, match count on the right
     let wholeLabel = NSTextField(labelWithString: "Whole disk")   // location when no folder is focused
-    static let sizeChoices: [(String, Int64)] = [("Any size", 0), ("> 10 MB", 10_000_000), ("> 100 MB", 100_000_000),
-                                                 ("> 1 GB", 1_000_000_000), ("> 10 GB", 10_000_000_000)]
-    static let filesChoices: [(String, Int)] = [("Any files", 0), ("> 100 files", 101), ("> 1 000 files", 1001),
-                                                ("> 10 000 files", 10001), ("Empty folders", -1)]
-    var limits: Limits {
-        let files = Controller.filesChoices[filesChoice].1
-        return Limits(minSize: Controller.sizeChoices[sizeChoice].1, minFiles: max(0, files), emptyFolders: files < 0)
-    }
+    var limits = Limits()          // size and number of files filters
+    let rangePopover = NSPopover()
     var filtering: Bool { limits.isActive || onlyFolders != nil }
     let hiddenButton = NSButton(title: "", target: nil, action: nil)   // show hidden items on / off
     var showHidden = UserDefaults.standard.object(forKey: "showHidden") as? Bool ?? true
@@ -566,11 +558,16 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         addFilterButton.toolTip = "Add a filter"
         addFilterButton.setAccessibilityLabel("Add a filter")
         addFilterButton.addItem(withTitle: "+ Filter")   // title of a pull-down button
-        for (title, entries, action) in filterGroups() {
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.submenu = menu(entries, action)
+        for (title, action) in [("Size…", #selector(editSize(_:))), ("Number of files…", #selector(editFiles(_:))),
+                                ("Empty folders", #selector(pickEmptyFolders))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
             addFilterButton.menu?.addItem(item)
         }
+        let type = NSMenuItem(title: "Type", action: nil, keyEquivalent: "")
+        type.submenu = kindMenu()
+        addFilterButton.menu?.addItem(type)
+        rangePopover.behavior = .transient
         addFilterButton.frame = NSRect(x: w - 12 - filterWidth, y: h - 34, width: filterWidth, height: 24)
         addFilterButton.autoresizingMask = [.minXMargin, .minYMargin]
         content.addSubview(addFilterButton)
@@ -854,16 +851,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     static let queryHeight: CGFloat = 44, chipsHeight: CGFloat = 30, resultsHeight: CGFloat = 32
 
-    private func filterGroups() -> [(String, [(String, Int)], Selector)] {
-        [("Size", Controller.sizeChoices.indices.dropFirst().map { (Controller.sizeChoices[$0].0, $0) }, #selector(pickSize(_:))),
-         ("Number of files", Controller.filesChoices.indices.dropFirst().map { (Controller.filesChoices[$0].0, $0) }, #selector(pickFiles(_:))),
-         ("Type", [("Folders only", 0), ("Files only", 1)], #selector(pickKind(_:)))]
-    }
-
-    private func menu(_ entries: [(String, Int)], _ action: Selector, checked: Int? = nil) -> NSMenu {
+    private func kindMenu(checked: Int? = nil) -> NSMenu {
         let menu = NSMenu()
-        for (title, tag) in entries {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        for (tag, title) in ["Folders only", "Files only"].enumerated() {
+            let item = NSMenuItem(title: title, action: #selector(pickKind(_:)), keyEquivalent: "")
             item.target = self
             item.tag = tag
             item.state = tag == checked ? .on : .off
@@ -872,15 +863,49 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         return menu
     }
 
-    @objc func pickSize(_ sender: NSMenuItem) { sizeChoice = sender.tag; filtersChanged() }
-    @objc func pickFiles(_ sender: NSMenuItem) { filesChoice = sender.tag; filtersChanged() }
     @objc func pickKind(_ sender: NSMenuItem) { onlyFolders = sender.tag == 0; filtersChanged() }
 
-    /// The ✕ of a chip. The tag is the position of the filter in `filterGroups()`, 3: the blocked folders.
+    @objc func pickEmptyFolders() {
+        limits.emptyFolders = true
+        limits.minFiles = 0
+        limits.maxFiles = .max
+        filtersChanged()
+    }
+
+    /// `sender`: the chip of the filter, or the menu item of "+ Filter".
+    @objc func editSize(_ sender: Any) {
+        showRange(.size, from: sender, min: limits.minSize > 0 ? limits.minSize : nil,
+                  max: limits.maxSize < .max ? limits.maxSize : nil) { [weak self] low, high in
+            self?.limits.minSize = low ?? 0
+            self?.limits.maxSize = high ?? .max
+        }
+    }
+
+    @objc func editFiles(_ sender: Any) {
+        showRange(.files, from: sender, min: limits.minFiles > 0 ? Int64(limits.minFiles) : nil,
+                  max: limits.maxFiles < .max ? Int64(limits.maxFiles) : nil) { [weak self] low, high in
+            self?.limits.minFiles = low.map { Int($0) } ?? 0
+            self?.limits.maxFiles = high.map { Int($0) } ?? .max
+            self?.limits.emptyFolders = false
+        }
+    }
+
+    private func showRange(_ kind: RangeEditor.Kind, from sender: Any, min: Int64?, max: Int64?,
+                           apply: @escaping (Int64?, Int64?) -> Void) {
+        let anchor = sender as? NSView ?? addFilterButton
+        rangePopover.contentViewController = RangeEditor(kind, min: min, max: max) { [weak self] low, high in
+            self?.rangePopover.close()
+            apply(low, high)
+            self?.filtersChanged()
+        }
+        rangePopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    /// The ✕ of a chip. Tag 0: size, 1: number of files, 2: type, 3: the blocked folders.
     @objc func removeFilter(_ sender: NSButton) {
         switch sender.tag {
-        case 0: sizeChoice = 0
-        case 1: filesChoice = 0
+        case 0: limits.minSize = 0; limits.maxSize = .max
+        case 1: limits.minFiles = 0; limits.maxFiles = .max; limits.emptyFolders = false
         case 2: onlyFolders = nil
         default: break
         }
@@ -894,29 +919,32 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     }
 
     private func resetFilters() {
-        sizeChoice = 0
-        filesChoice = 0
+        limits = Limits()
         onlyFolders = nil
     }
 
     func updateChips() {
-        let state = "\(sizeChoice) \(filesChoice) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
+        let state = "\(limits) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
         guard state != chipState else { return }
         chipState = state
         chipsBar.views.forEach { $0.removeFromSuperview() }
-        let groups = filterGroups()
-        func chip(_ title: String, tag: Int, menu: NSMenu?) {
+        func chip(_ title: String, tag: Int, menu: NSMenu? = nil, action: Selector? = nil) {
             let value: NSControl
             if let menu {
                 let popup = NSPopUpButton(frame: .zero, pullsDown: true)
                 popup.bezelStyle = .rounded
                 menu.insertItem(withTitle: title, action: nil, keyEquivalent: "", at: 0)
                 popup.menu = menu
-                popup.setAccessibilityLabel("Filter: \(title)")
                 value = popup
+            } else if let action {
+                let button = NSButton(title: title, target: self, action: action)
+                button.image = Symbols.chevronDown
+                button.imagePosition = .imageTrailing
+                value = button
             } else {
                 value = NSTextField(labelWithString: title)
             }
+            value.setAccessibilityLabel("Filter: \(title)")
             let close = NSButton(image: Symbols.removeFilter ?? NSImage(), target: self, action: #selector(removeFilter(_:)))
             close.isBordered = false
             close.contentTintColor = .secondaryLabelColor
@@ -928,14 +956,18 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             pair.setHuggingPriority(.required, for: .horizontal)   // else the first chip stretches
             chipsBar.addView(pair, in: .leading)
         }
-        if sizeChoice > 0 {
-            chip("Size " + Controller.sizeChoices[sizeChoice].0, tag: 0, menu: menu(groups[0].1, groups[0].2, checked: sizeChoice))
+        if let text = RangeEditor.title(.size, min: limits.minSize > 0 ? limits.minSize : nil,
+                                        max: limits.maxSize < .max ? limits.maxSize : nil) {
+            chip(text, tag: 0, action: #selector(editSize(_:)))
         }
-        if filesChoice > 0 {
-            chip(Controller.filesChoices[filesChoice].0, tag: 1, menu: menu(groups[1].1, groups[1].2, checked: filesChoice))
+        if limits.emptyFolders {
+            chip("Empty folders", tag: 1)
+        } else if let text = RangeEditor.title(.files, min: limits.minFiles > 0 ? Int64(limits.minFiles) : nil,
+                                               max: limits.maxFiles < .max ? Int64(limits.maxFiles) : nil) {
+            chip(text, tag: 1, action: #selector(editFiles(_:)))
         }
         if let only = onlyFolders {
-            chip(only ? "Folders only" : "Files only", tag: 2, menu: menu(groups[2].1, groups[2].2, checked: only ? 0 : 1))
+            chip(only ? "Folders only" : "Files only", tag: 2, menu: kindMenu(checked: only ? 0 : 1))
         }
         if let mac = deniedFilter { chip(mac ? "Blocked by macOS" : "Needs administrator", tag: 3, menu: nil) }
         layoutTop()
@@ -1358,8 +1390,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     /// Menu command: same as a click on the button.
     @objc func clearLimits() {
-        sizeChoice = 0
-        filesChoice = 0
+        limits = Limits()
         filtersChanged()
     }
 
@@ -1540,7 +1571,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             }
             // Yellow mark on the value that passed a limit. Pale: a parent of a result that also passes.
             let passes = r.matched || isPassingParent(r.node)
-            if passes, key == "size" ? activeLimits.minSize > 0 : activeLimits.minFiles > 0 {
+            if passes, key == "size" ? activeLimits.minSize > 0 || activeLimits.maxSize < .max
+                : activeLimits.minFiles > 0 || activeLimits.maxFiles < .max {
                 cell.total.attributedStringValue = NSAttributedString(string: cell.total.stringValue, attributes: [
                     .font: cell.total.font!,
                     .backgroundColor: NSColor.systemYellow.withAlphaComponent(r.matched ? 1 : 0.3),
@@ -1598,7 +1630,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     private func isPassingParent(_ node: Int32) -> Bool {
         guard let ix = index, node != 0, activeLimits.minSize > 0 || activeLimits.minFiles > 0,
               onlyFolders != false, let vis = activeVis, vis[Int(node)] & 1 != 0,
-              ix.reachesMinimums(node, activeLimits) else { return false }
+              ix.inRange(node, activeLimits) else { return false }
         return activeQuery.isEmpty || highlightRange(in: ix.name(of: node)) != nil
     }
 
