@@ -253,7 +253,7 @@ final class CrumbButton: NSButton {
     }
 }
 
-final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate {
+final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate {
     let window: NSWindow
     let field = NSSearchField()
     let caseButton = NSButton(title: "Aa", target: nil, action: nil)   // match case on / off
@@ -328,6 +328,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let items = scanAllButton.itemArray   // title, Refresh, line, rest of home, rest of disk
         stopButton.isHidden = batchCancel == nil && !updating
         scanAllButton.isHidden = !stopButton.isHidden
+        stopButton.toolTip = updating ? "Stop the update. The saved list stays."
+            : "Stop the scan. The folders already read stay."
         guard let ix = index, batchCancel == nil, !stopping, items.count == 5 else { scanAllButton.isEnabled = false; return }
         items[1].isEnabled = exploring.isEmpty && !updating   // a refresh now would read a folder a second time
         items[3].isEnabled = !ix.unread(below: ix.homeNode).isEmpty
@@ -1018,7 +1020,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let ix = Index.scanDisk(home: home, explored: opened, cancel: cancel) { found, _ in
                 DispatchQueue.main.async {
-                    guard let self, self.updating, !cancel.isSet else { return }
+                    guard let self, self.updating, !cancel.isSet, self.exploring.isEmpty else { return }
                     self.setPill(self.statePill, "Updating · \(found.grouped)", .systemOrange)
                 }
             }
@@ -1075,11 +1077,16 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func saveIndex(wait: Bool = false) {
         UserDefaults.standard.set(Array(byHand), forKey: "explored")   // also during a scan
         guard let ix = index else { return }
+        let notKept = explored.subtracting(byHand)   // read by "Read the Rest": not saved
         let write = DispatchWorkItem {
-            do { try ix.save(to: Controller.savedIndex) } catch { NSLog("ls: index not saved: %@", "\(error)") }
+            do { try ix.forgetting(notKept).save(to: Controller.savedIndex) } catch { NSLog("ls: index not saved: %@", "\(error)") }
         }
         saveQueue.async(execute: write)
         if wait { write.wait() }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        !updating || ![#selector(rescan), #selector(scanAllHome), #selector(scanAllDisk)].contains(item.action)
     }
 
     @objc func scanAllHome() { if let ix = index { scanAll(below: ix.homeNode) } }
@@ -1263,8 +1270,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             activeQuery = ""
             activeLimits = Limits()
             activeVis = vis
-            toggled = []
-            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden)
+            toggled = kept
+            rows = ix.rows(matches: vis, expanded: [], toggled: kept, order: order, showHidden: showHidden)
             table.reloadData()
             matchInfo = (hits, "denied folders")
             matchRows = rows.indices.filter { rows[$0].matched }

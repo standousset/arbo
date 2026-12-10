@@ -291,6 +291,53 @@ final class Index {
         return ix
     }
 
+    /// A copy without the content of these folders: they are "not read yet" again.
+    func forgetting(_ paths: Set<String>) -> Index {
+        let roots = paths.compactMap { node(at: $0) }.map { Int($0) }.filter { $0 > 0 && !unexplored[$0] && !denied[$0] }
+        if roots.isEmpty { return self }
+        var isRoot = [Bool](repeating: false, count: count)
+        for r in roots { isRoot[r] = true }
+        var gone = [Bool](repeating: false, count: count)
+        for i in 1..<count { let p = Int(parent[i]); gone[i] = gone[p] || isRoot[p] }
+        var number = [Int32](repeating: -1, count: count)   // new number of each node that stays
+        var kept: Int32 = 0
+        for i in 0..<count where !gone[i] { number[i] = kept; kept += 1 }
+
+        let out = Index(rootPath: rootPath)
+        let moved: (Int32) -> Int32 = { $0 < 0 ? -1 : number[Int($0)] }
+        for i in 0..<count where !gone[i] {
+            out.parent.append(moved(parent[i]))
+            out.firstChild.append(isRoot[i] ? -1 : moved(firstChild[i]))
+            out.nextSibling.append(moved(nextSibling[i]))
+            out.isDir.append(isDir[i]); out.denied.append(denied[i]); out.macBlocked.append(macBlocked[i])
+            out.unexplored.append(unexplored[i] || isRoot[i])
+            out.size.append(size[i]); out.fileCount.append(fileCount[i])
+            out.nameOff.append(UInt32(out.names.count))
+            out.names += names[Int(nameOff[i])..<(i + 1 < count ? Int(nameOff[i + 1]) : names.count)]
+            out.lowOff.append(UInt32(out.lower.count))
+            out.lower += lower[Int(lowOff[i])..<(i + 1 < count ? Int(lowOff[i + 1]) : lower.count)]
+        }
+        for r in roots where !gone[r] {   // take their content out of the totals
+            out.size[Int(number[r])] = 0
+            out.fileCount[Int(number[r])] = 0
+            var p = Int(parent[r])
+            while p >= 0 {
+                out.size[Int(number[p])] -= size[r]
+                out.fileCount[Int(number[p])] -= fileCount[r]
+                p = Int(parent[p])
+            }
+        }
+        for i in 0..<out.count where out.denied[i] {
+            out.deniedCount += 1
+            if out.macBlocked[i] { out.macBlockedCount += 1 }
+        }
+        out.rootError = rootError
+        out.homeNode = moved(homeNode)
+        out.aboveHome = Set(aboveHome.map(moved))
+        out.markPartial()
+        return out
+    }
+
     /// The node of `other` with the same path as node `n` here. Node numbers differ between two scans.
     func node(_ n: Int32, in other: Index) -> Int32? { other.node(at: path(of: n)) }
 
@@ -385,7 +432,9 @@ final class Index {
         for i in 0..<count {
             if i > 0 && (parent[i] < 0 || parent[i] >= i) { return false }
             // A child or a next sibling has a larger number: no link can make a loop.
-            for link in [firstChild[i], nextSibling[i]] where link != -1 && (link <= i || link >= count) { return false }
+            let child = Int(firstChild[i]), sibling = Int(nextSibling[i])
+            if child != -1 && (child <= i || child >= count) { return false }
+            if sibling != -1 && (sibling <= i || sibling >= count) { return false }
             let nextName = i + 1 < count ? Int(nameOff[i + 1]) : names.count
             let nextLow = i + 1 < count ? Int(lowOff[i + 1]) : lower.count
             if Int(nameOff[i]) > nextName || Int(lowOff[i]) >= nextLow { return false }

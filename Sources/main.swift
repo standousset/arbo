@@ -196,6 +196,12 @@ func selftest() -> Bool {
     if after.unread(among: [library, home + "/gone"]) != [library] { print("FAIL: folders to read before the swap"); ok = false }
     let filled = after.reading([library])
     if !filled.unread(among: [library]).isEmpty || filled.match("x.txt").hits != 1 { print("FAIL: reading before the swap"); ok = false }
+    // Content that is not saved: the tree is as before the folder was read.
+    let forgot = filled.forgetting([library])
+    if forgot.parent != after.parent || forgot.firstChild != after.firstChild || forgot.nextSibling != after.nextSibling
+        || forgot.names != after.names || forgot.lower != after.lower || forgot.nameOff != after.nameOff
+        || forgot.size != after.size || forgot.fileCount != after.fileCount || forgot.unexplored != after.unexplored
+        || forgot.partial != after.partial || forgot.homeNode != after.homeNode { print("FAIL: forgetting a read folder"); ok = false }
     touch("home/Users/me/aaa/new.txt")   // shifts the node numbers
     let rescanned = Index.scanDisk(top: home, home: home + "/Users/me", explored: [home + "/Users/other"])
     let wider = filled.reading([home + "/Users/other"])
