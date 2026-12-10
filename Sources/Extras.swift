@@ -79,3 +79,41 @@ func legendPanel() -> NSView {
     view.setFrameSize(NSSize(width: size.width + 30, height: size.height + 26))
     return view
 }
+
+/// True in the App Store test build (`./build.sh --sandbox`).
+let isSandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+
+/// The real home folder. In the sandbox, `NSHomeDirectory()` is the private folder of the app.
+let userHome: String = {
+    guard isSandboxed, let user = getpwuid(getuid()) else { return NSHomeDirectory() }
+    return String(cString: user.pointee.pw_dir)
+}()
+
+/// In the sandbox the user must select what the app can read. The choice is kept as a bookmark.
+/// Returns false when the user cancels.
+func grantAccess() -> Bool {
+    guard isSandboxed else { return true }
+    let key = "access"
+    var stale = false
+    if let data = UserDefaults.standard.data(forKey: key),
+       let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, bookmarkDataIsStale: &stale),
+       !stale, url.startAccessingSecurityScopedResource() {
+        NSLog("ls: access restored for %@", url.path)
+        return true
+    }
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.directoryURL = URL(fileURLWithPath: "/")
+    panel.message = "ls reads file names and sizes only. Click “Give Access” to let it explore the whole disk."
+    panel.prompt = "Give Access"
+    NSApp.activate(ignoringOtherApps: true)
+    guard panel.runModal() == .OK, let url = panel.url else { return false }
+    // The panel already gives access for this launch. The bookmark gives it for the next ones.
+    do {
+        let data = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+        UserDefaults.standard.set(data, forKey: key)
+    } catch { NSLog("ls: access not saved: %@", "\(error)") }
+    NSLog("ls: access given to %@", url.path)
+    return true
+}
