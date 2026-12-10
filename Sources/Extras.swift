@@ -123,13 +123,35 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         return (Double(bytes) / Double(factor)).formatted(.number.grouping(.never)) + " " + unit
     }
 
+    /// Digits in groups of three, such as "1,000,000". `marks`: the characters between the groups.
+    private static func isGrouped(_ text: Substring, _ marks: String) -> Bool {
+        let groups = text.split(omittingEmptySubsequences: false) { marks.contains($0) }
+        return groups.count > 1 && (1...3).contains(groups[0].count) && groups[0].first != "0"
+            && groups.dropFirst().allSatisfy { $0.count == 3 } && groups.allSatisfy { $0.allSatisfy(\.isNumber) }
+    }
+
+    /// A number of files: "1000" or "1,000". nil: not a whole number ("1.5").
+    static func wholeNumber(_ text: String) -> Int? {
+        let text = text.filter { !$0.isWhitespace }
+        if !text.isEmpty && text.allSatisfy(\.isNumber) { return Int(text) }
+        return isGrouped(text[...], ",.'’") ? Int(text.filter(\.isNumber)) : nil
+    }
+
     /// "500 MB", "2g", "1,5 GB". nil: not a size.
-    static func bytes(_ text: String) -> Int64? {
-        let text = text.filter { !$0.isWhitespace }.lowercased().replacingOccurrences(of: ",", with: ".")
-        let digits = text.prefix { $0.isNumber || $0 == "." }
+    /// A comma and a dot are both decimal marks, but the one that is not `decimal` (the mark of the
+    /// user's region) separates thousands when three digits follow it: "1,000 MB" in English.
+    static func bytes(_ text: String, decimal: String = Locale.current.decimalSeparator ?? ".") -> Int64? {
+        let text = text.filter { !$0.isWhitespace }.lowercased()
+        var digits = String(text.prefix { $0.isNumber || ".,'’".contains($0) })
         let suffix = String(text.dropFirst(digits.count))
         let unit = suffix.isEmpty ? units[2] : units.first { [$0.0.lowercased(), String($0.0.lowercased().prefix(1))].contains(suffix) }
-        guard let unit, let n = Double(digits), n < 1e6 else { return nil }
+        let thousands = decimal == "," ? "." : ","
+        let whole = digits.prefix { String($0) != decimal }
+        if isGrouped(whole, thousands + "'’") {
+            digits = whole.filter(\.isNumber) + digits.dropFirst(whole.count)
+        }
+        digits = digits.replacingOccurrences(of: ",", with: ".")
+        guard let unit, let n = Double(digits), n * Double(unit.1) < 1e18 else { return nil }
         return Int64((n * Double(unit.1)).rounded())
     }
 
@@ -313,13 +335,10 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
             if text.isEmpty { return .some(nil) }
             return parse(text).map { .some($0) }
         }
-        func number(_ text: String) -> Int? {
-            Int(text.filter { !",.'".contains($0) }).flatMap { $0 >= 0 ? $0 : nil }   // digit grouping
-        }
-        guard let minSize = read(sizeFields[0], FilterPanel.bytes), let maxSize = read(sizeFields[1], FilterPanel.bytes) else {
+        guard let minSize = read(sizeFields[0], { FilterPanel.bytes($0) }), let maxSize = read(sizeFields[1], { FilterPanel.bytes($0) }) else {
             return showError("Size: enter a value such as 500 MB.")
         }
-        guard let minFiles = read(filesFields[0], number), let maxFiles = read(filesFields[1], number) else {
+        guard let minFiles = read(filesFields[0], FilterPanel.wholeNumber), let maxFiles = read(filesFields[1], FilterPanel.wholeNumber) else {
             return showError("Files: enter a number.")
         }
         if let a = minSize, let b = maxSize, a > b { return showError("Size: min is larger than max.") }

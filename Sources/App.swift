@@ -349,9 +349,16 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         // No "·" after the dot alone.
         itemsPill.status = !updating && !stale && exploring.isEmpty ? .plain : .detail
         setPill(itemsPill, "\(ix.count.grouped) items")
-        itemsPill.isHidden = window.frame.width < Controller.narrowWidth
+        itemsPill.isHidden = narrow
         setPill(matchesPill, matchPillText(), .systemBlue)
         (filterPopover.contentViewController as? FilterPanel)?.showCount(matchInfo?.total)
+        updateDeniedPills()
+    }
+
+    private var narrow: Bool { window.frame.width < Controller.narrowWidth }
+
+    private func updateDeniedPills() {
+        guard let ix = index else { return }
         setDeniedPill(macPill, mac: true, count: ix.macBlockedCount)
         setDeniedPill(adminPill, mac: false, count: ix.deniedCount - ix.macBlockedCount)
     }
@@ -361,8 +368,12 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let on = deniedFilter == mac
         let color: NSColor = mac ? .systemRed : .systemGray
         let label = mac ? "blocked by macOS" : count == 1 ? "needs administrator" : "need administrator"
-        pill.set(count == 0 && !on ? nil : "\(count.grouped) \(label)" + (on ? " ✕" : ""), on ? color : nil,
+        // In a narrow window the icon and the number stay, and the words go to the help text.
+        let full = "\(count.grouped) \(label)"
+        pill.set(count == 0 && !on ? nil : (narrow ? count.grouped : full) + (on ? " ✕" : ""), on ? color : nil,
                  symbol: Symbols.deniedSmall, tint: on ? .white : color)
+        pill.toolTip = full
+        pill.setAccessibilityLabel(full)
     }
 
     /// "12 / 3,598 matches · 41 ms": position of the selected match, total, time.
@@ -526,7 +537,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         filterButton.bezelStyle = .rounded
         filterButton.image = Symbols.chevronDown
         filterButton.imagePosition = .imageTrailing
-        filterButton.toolTip = "Match case, whole word, type, size and number of files"
+        filterButton.toolTip = "Match case, whole word, type, hidden files, size and number of files"
         filterButton.target = self
         filterButton.action = #selector(showFilters)
         filterButton.frame = NSRect(x: w - 12 - filterWidth, y: h - 34, width: filterWidth, height: 24)
@@ -778,7 +789,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     // MARK: Toolbar
 
-    private static let narrowWidth: CGFloat = 900   // below it, the toolbar has no room for the number of items
+    private static let narrowWidth: CGFloat = 900   // below it, the toolbar has no room for all the words of the status
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // The disk on the left, view settings on the right. A space between two items gives each one its own shape.
@@ -804,13 +815,15 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             stack.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 4)
             item.view = stack
             item.label = "Disk"
+            item.visibilityPriority = .high   // without room, the text size goes to the overflow menu first
         default: return nil
         }
         return item
     }
 
     func windowDidResize(_ notification: Notification) {
-        itemsPill.isHidden = index == nil || window.frame.width < Controller.narrowWidth
+        itemsPill.isHidden = index == nil || narrow
+        updateDeniedPills()
     }
 
     // MARK: Filter chips
