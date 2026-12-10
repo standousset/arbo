@@ -82,24 +82,30 @@ func legendPanel() -> NSView {
     return view
 }
 
-/// Content of the popover of a range filter: "At least" and "At most". An empty field is no limit.
-final class RangeEditor: NSViewController {
-    enum Kind { case size, files }
+/// Content of the filter popover: all the filters together. Each change applies at once.
+final class FilterPanel: NSViewController, NSTextFieldDelegate {
     private static let units: [(String, Int64)] = [("kB", 1_000), ("MB", 1_000_000), ("GB", 1_000_000_000)]
-    private let kind: Kind
-    private let onApply: (Int64?, Int64?) -> Void
-    private let fields = [NSTextField(), NSTextField()]
+    private static let sizeShortcuts: [Int64] = [10_000_000, 100_000_000, 1_000_000_000]
+    private static let filesShortcuts = [100, 1000]
+    private var limits: Limits
+    private var onlyFolders: Bool?
+    private let onChange: (Limits, Bool?) -> Void
+    private let kind = NSSegmentedControl(labels: ["All", "Folders", "Files"], trackingMode: .selectOne, target: nil, action: nil)
+    private let sizeFields = [NSTextField(), NSTextField()]
     private let unitMenus = [NSPopUpButton(), NSPopUpButton()]
+    private let filesFields = [NSTextField(), NSTextField()]
+    private let emptyFolders = NSButton(checkboxWithTitle: "Empty folders only", target: nil, action: nil)
     private let error = NSTextField(labelWithString: " ")
-    private let start: [Int64?]
 
-    init(_ kind: Kind, min: Int64?, max: Int64?, onApply: @escaping (Int64?, Int64?) -> Void) {
-        self.kind = kind
-        self.onApply = onApply
-        start = [min, max]
+    init(_ limits: Limits, onlyFolders: Bool?, onChange: @escaping (Limits, Bool?) -> Void) {
+        self.limits = limits
+        self.onlyFolders = onlyFolders
+        self.onChange = onChange
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Texts
 
     /// The number and the unit that show a size: the largest unit that is not above it.
     private static func split(_ bytes: Int64) -> (String, Int) {
@@ -107,88 +113,187 @@ final class RangeEditor: NSViewController {
         return ((Double(bytes) / Double(units[i].1)).formatted(.number.grouping(.never)), i)
     }
 
-    /// Text of the chip. nil: no limit.
-    static func title(_ kind: Kind, min: Int64?, max: Int64?) -> String? {
-        func text(_ v: Int64) -> String {
-            if kind == .files { return v.formatted() }
-            let (number, unit) = split(v)
-            return number + " " + units[unit].0
-        }
-        let name = kind == .size ? "Size" : "Files"
-        switch (min, max) {
-        case let (low?, high?): return "\(name) \(text(low)) – \(text(high))"
-        case let (low?, nil): return "\(name) ≥ \(text(low))"
-        case let (nil, high?): return "\(name) ≤ \(text(high))"
+    private static func sizeText(_ bytes: Int64) -> String {
+        let (number, unit) = split(bytes)
+        return number + " " + units[unit].0
+    }
+
+    private static func range(_ name: String, _ low: String?, _ high: String?) -> String? {
+        switch (low, high) {
+        case let (low?, high?): return "\(name) \(low) – \(high)"
+        case let (low?, nil): return "\(name) ≥ \(low)"
+        case let (nil, high?): return "\(name) ≤ \(high)"
         default: return nil
         }
     }
 
+    /// Text of the chip. nil: no limit.
+    static func sizeTitle(_ l: Limits) -> String? {
+        range("Size", l.minSize > 0 ? sizeText(l.minSize) : nil, l.maxSize < .max ? sizeText(l.maxSize) : nil)
+    }
+
+    static func filesTitle(_ l: Limits) -> String? {
+        l.emptyFolders ? "Empty folders"
+            : range("Files", l.minFiles > 0 ? l.minFiles.formatted() : nil, l.maxFiles < .max ? l.maxFiles.formatted() : nil)
+    }
+
+    // MARK: Layout
+
     override func loadView() {
-        var rows: [[NSView]] = []
-        for (i, name) in ["At least", "At most"].enumerated() {
-            let field = fields[i]
-            field.placeholderString = "No limit"
-            field.alignment = .right
-            field.widthAnchor.constraint(equalToConstant: 90).isActive = true
-            field.setAccessibilityLabel(name)
-            var row: [NSView] = [NSTextField(labelWithString: name), field]
-            if kind == .size {
-                unitMenus[i].addItems(withTitles: RangeEditor.units.map { $0.0 })
-                unitMenus[i].selectItem(at: 1)
-                if let v = start[i] {
-                    let (number, unit) = RangeEditor.split(v)
-                    field.stringValue = number
-                    unitMenus[i].selectItem(at: unit)
-                }
-                row.append(unitMenus[i])
-            } else {
-                if let v = start[i] { field.stringValue = String(v) }
-                row.append(NSTextField(labelWithString: "files"))
-            }
-            rows.append(row)
+        func title(_ text: String) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            return label
         }
-        let grid = NSGridView(views: rows)
-        grid.rowAlignment = .firstBaseline
-        grid.column(at: 0).xPlacement = .trailing
+        func field(_ f: NSTextField, _ name: String) {
+            f.placeholderString = "No limit"
+            f.alignment = .right
+            f.delegate = self
+            f.widthAnchor.constraint(equalToConstant: 84).isActive = true
+            f.setAccessibilityLabel(name)
+        }
+        func shortcuts(_ titles: [String], _ action: Selector) -> NSStackView {
+            let buttons = titles.enumerated().map { i, text in
+                let b = NSButton(title: text, target: self, action: action)
+                b.controlSize = .small
+                b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+                b.tag = i
+                return b
+            }
+            let row = NSStackView(views: buttons)
+            row.spacing = 6
+            return row
+        }
+        func line(_ views: [NSView]) -> NSStackView {
+            let row = NSStackView(views: views)
+            row.spacing = 6
+            row.alignment = .firstBaseline
+            return row
+        }
+
+        kind.target = self
+        kind.action = #selector(kindChanged)
+        kind.setAccessibilityLabel("Type")
+        for i in 0..<2 {
+            field(sizeFields[i], ["Size from", "Size to"][i])
+            field(filesFields[i], ["Number of files from", "Number of files to"][i])
+            unitMenus[i].addItems(withTitles: FilterPanel.units.map { $0.0 })
+            unitMenus[i].target = self
+            unitMenus[i].action = #selector(typed)
+            unitMenus[i].setAccessibilityLabel(["Unit of size from", "Unit of size to"][i])
+        }
+        emptyFolders.target = self
+        emptyFolders.action = #selector(emptyChanged)
         error.font = .systemFont(ofSize: 11)
         error.textColor = .systemRed
-        let button = NSButton(title: "Apply", target: self, action: #selector(apply))
-        button.keyEquivalent = "\r"
-        let stack = NSStackView(views: [grid, error, button])
+        let clear = NSButton(title: "Clear all", target: self, action: #selector(clearAll))
+
+        let sizes = NSGridView(views: [[NSTextField(labelWithString: "from"), sizeFields[0], unitMenus[0]],
+                                       [NSTextField(labelWithString: "to"), sizeFields[1], unitMenus[1]]])
+        sizes.rowAlignment = .firstBaseline
+        sizes.column(at: 0).xPlacement = .trailing
+        let files = line([NSTextField(labelWithString: "from"), filesFields[0], NSTextField(labelWithString: "to"), filesFields[1]])
+
+        let stack = NSStackView(views: [
+            title("Type"), kind,
+            title("Size"), sizes, shortcuts(FilterPanel.sizeShortcuts.map { "> " + FilterPanel.sizeText($0) }, #selector(sizeShortcut(_:))),
+            title("Number of files"), files, shortcuts(FilterPanel.filesShortcuts.map { "> " + $0.formatted() }, #selector(filesShortcut(_:))),
+            emptyFolders, error, clear,
+        ])
         stack.orientation = .vertical
-        stack.alignment = .trailing
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        stack.alignment = .leading
+        stack.spacing = 8
+        for v in [kind, stack.views[4]] as [NSView] { stack.setCustomSpacing(18, after: v) }
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
         view = stack
+        show()
         preferredContentSize = stack.fittingSize   // else the popover is much too tall
     }
 
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        view.window?.makeFirstResponder(fields[0])
-    }
-
-    /// nil: not a number. `.some(nil)`: empty, so no limit.
-    private func value(_ i: Int) -> Int64?? {
-        var text = fields[i].stringValue.filter { !$0.isWhitespace }
-        if text.isEmpty { return .some(nil) }
-        if kind == .files {
-            text.removeAll { ",.'".contains($0) }   // digit grouping
-            guard let n = Int64(text), n >= 0 else { return nil }
-            return n
+    /// Put the current filters in the controls.
+    private func show() {
+        kind.selectedSegment = onlyFolders == nil ? 0 : onlyFolders == true ? 1 : 2
+        for (i, bytes) in [limits.minSize > 0 ? limits.minSize : nil, limits.maxSize < .max ? limits.maxSize : nil].enumerated() {
+            let (number, unit) = bytes.map(FilterPanel.split) ?? ("", 1)
+            sizeFields[i].stringValue = number
+            unitMenus[i].selectItem(at: unit)
         }
-        guard let n = Double(text.replacingOccurrences(of: ",", with: ".")), n >= 0, n < 1e9 else { return nil }
-        return Int64((n * Double(RangeEditor.units[unitMenus[i].indexOfSelectedItem].1)).rounded())
+        filesFields[0].stringValue = limits.minFiles > 0 ? String(limits.minFiles) : ""
+        filesFields[1].stringValue = limits.maxFiles < .max ? String(limits.maxFiles) : ""
+        emptyFolders.state = limits.emptyFolders ? .on : .off
+        filesFields.forEach { $0.isEnabled = !limits.emptyFolders }
+        error.stringValue = " "
     }
 
-    @objc private func apply() {
-        guard let low = value(0), let high = value(1) else {
+    // MARK: Changes
+
+    private func changed() { onChange(limits, onlyFolders) }
+
+    @objc private func kindChanged() {
+        onlyFolders = kind.selectedSegment == 0 ? nil : kind.selectedSegment == 1
+        changed()
+    }
+
+    @objc private func emptyChanged() {
+        limits.emptyFolders = emptyFolders.state == .on
+        if limits.emptyFolders { limits.minFiles = 0; limits.maxFiles = .max }
+        show()
+        changed()
+    }
+
+    @objc private func sizeShortcut(_ sender: NSButton) {
+        limits.minSize = FilterPanel.sizeShortcuts[sender.tag]
+        limits.maxSize = .max
+        show()
+        changed()
+    }
+
+    @objc private func filesShortcut(_ sender: NSButton) {
+        limits.minFiles = FilterPanel.filesShortcuts[sender.tag] + 1   // "> 100": 101 or more
+        limits.maxFiles = .max
+        limits.emptyFolders = false
+        show()
+        changed()
+    }
+
+    @objc private func clearAll() {
+        limits = Limits()
+        onlyFolders = nil
+        show()
+        changed()
+    }
+
+    func controlTextDidChange(_ obj: Notification) { typed() }
+
+    /// Read the fields. While a value is wrong, the filters stay as they were.
+    @objc private func typed() {
+        func number(_ field: NSTextField, unit: Int64?) -> Int64?? {
+            var text = field.stringValue.filter { !$0.isWhitespace }
+            if text.isEmpty { return .some(nil) }
+            guard let unit else {
+                text.removeAll { ",.'".contains($0) }   // digit grouping
+                guard let n = Int64(text), n >= 0 else { return nil }
+                return n
+            }
+            guard let n = Double(text.replacingOccurrences(of: ",", with: ".")), n >= 0, n < 1e9 else { return nil }
+            return Int64((n * Double(unit)).rounded())
+        }
+        let size = unitMenus.map { FilterPanel.units[$0.indexOfSelectedItem].1 }
+        guard let minSize = number(sizeFields[0], unit: size[0]), let maxSize = number(sizeFields[1], unit: size[1]),
+              let minFiles = number(filesFields[0], unit: nil), let maxFiles = number(filesFields[1], unit: nil) else {
             error.stringValue = "Enter a number."
             return
         }
-        if let low, let high, low > high {
-            error.stringValue = "“At least” is larger than “At most”."
-            return
-        }
-        onApply(low, high)
+        if let a = minSize, let b = maxSize, a > b { error.stringValue = "Size: “from” is larger than “to”."; return }
+        if let a = minFiles, let b = maxFiles, a > b { error.stringValue = "Files: “from” is larger than “to”."; return }
+        error.stringValue = " "
+        var new = limits
+        new.minSize = minSize ?? 0
+        new.maxSize = maxSize ?? .max
+        new.minFiles = minFiles.map { Int($0) } ?? 0
+        new.maxFiles = maxFiles.map { Int($0) } ?? .max
+        guard new != limits else { return }
+        limits = new
+        changed()
     }
 }
