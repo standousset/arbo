@@ -89,7 +89,11 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     private static let filesShortcuts = [100, 1000]
     private var limits: Limits
     private var onlyFolders: Bool?
-    private let onChange: (Limits, Bool?) -> Void
+    private var caseSensitive: Bool
+    private var wholeWord: Bool
+    private let onChange: (Limits, Bool?, Bool, Bool) -> Void
+    private let caseBox = NSButton(checkboxWithTitle: "Match case", target: nil, action: nil)
+    private let wordBox = NSButton(checkboxWithTitle: "Whole word", target: nil, action: nil)
     private let kind = NSSegmentedControl(labels: ["All", "Folders", "Files"], trackingMode: .selectOne, target: nil, action: nil)
     private let sizeFields = [NSTextField(), NSTextField()]
     private let unitMenus = [NSPopUpButton(), NSPopUpButton()]
@@ -97,9 +101,12 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     private let emptyFolders = NSButton(checkboxWithTitle: "Empty folders only", target: nil, action: nil)
     private let error = NSTextField(labelWithString: " ")
 
-    init(_ limits: Limits, onlyFolders: Bool?, onChange: @escaping (Limits, Bool?) -> Void) {
+    init(_ limits: Limits, onlyFolders: Bool?, caseSensitive: Bool, wholeWord: Bool,
+         onChange: @escaping (Limits, Bool?, Bool, Bool) -> Void) {
         self.limits = limits
         self.onlyFolders = onlyFolders
+        self.caseSensitive = caseSensitive
+        self.wholeWord = wholeWord
         self.onChange = onChange
         super.init(nibName: nil, bundle: nil)
     }
@@ -182,6 +189,12 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
             unitMenus[i].action = #selector(typed)
             unitMenus[i].setAccessibilityLabel(["Unit of size from", "Unit of size to"][i])
         }
+        caseBox.toolTip = "Off: capital and small letters are the same"
+        wordBox.toolTip = "A word ends at a space, dot, dash or underscore"
+        for box in [caseBox, wordBox] {
+            box.target = self
+            box.action = #selector(nameChanged)
+        }
         emptyFolders.target = self
         emptyFolders.action = #selector(emptyChanged)
         error.font = .systemFont(ofSize: 11)
@@ -191,10 +204,12 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         let sizes = NSGridView(views: [[NSTextField(labelWithString: "from"), sizeFields[0], unitMenus[0]],
                                        [NSTextField(labelWithString: "to"), sizeFields[1], unitMenus[1]]])
         sizes.rowAlignment = .firstBaseline
+        sizes.setContentHuggingPriority(.required, for: .horizontal)   // else the columns spread to the widest line
         sizes.column(at: 0).xPlacement = .trailing
         let files = line([NSTextField(labelWithString: "from"), filesFields[0], NSTextField(labelWithString: "to"), filesFields[1]])
 
         let stack = NSStackView(views: [
+            title("Name"), line([caseBox, wordBox]),
             title("Type"), kind,
             title("Size"), sizes, shortcuts(FilterPanel.sizeShortcuts.map { "> " + FilterPanel.sizeText($0) }, #selector(sizeShortcut(_:))),
             title("Number of files"), files, shortcuts(FilterPanel.filesShortcuts.map { "> " + $0.formatted() }, #selector(filesShortcut(_:))),
@@ -203,15 +218,27 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
-        for v in [kind, stack.views[4]] as [NSView] { stack.setCustomSpacing(18, after: v) }
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
-        view = stack
+        for v in [stack.views[1], kind, stack.views[6]] as [NSView] { stack.setCustomSpacing(18, after: v) }
+        // Margins as constraints: the insets of a stack view do not hold the widest line off the edge.
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+            stack.widthAnchor.constraint(greaterThanOrEqualTo: files.widthAnchor),
+        ])
+        view = content
         show()
-        preferredContentSize = stack.fittingSize   // else the popover is much too tall
+        preferredContentSize = content.fittingSize   // else the popover is much too tall
     }
 
     /// Put the current filters in the controls.
     private func show() {
+        caseBox.state = caseSensitive ? .on : .off
+        wordBox.state = wholeWord ? .on : .off
         kind.selectedSegment = onlyFolders == nil ? 0 : onlyFolders == true ? 1 : 2
         for (i, bytes) in [limits.minSize > 0 ? limits.minSize : nil, limits.maxSize < .max ? limits.maxSize : nil].enumerated() {
             let (number, unit) = bytes.map(FilterPanel.split) ?? ("", 1)
@@ -227,7 +254,13 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
 
     // MARK: Changes
 
-    private func changed() { onChange(limits, onlyFolders) }
+    private func changed() { onChange(limits, onlyFolders, caseSensitive, wholeWord) }
+
+    @objc private func nameChanged() {
+        caseSensitive = caseBox.state == .on
+        wholeWord = wordBox.state == .on
+        changed()
+    }
 
     @objc private func kindChanged() {
         onlyFolders = kind.selectedSegment == 0 ? nil : kind.selectedSegment == 1
@@ -259,6 +292,8 @@ final class FilterPanel: NSViewController, NSTextFieldDelegate {
     @objc private func clearAll() {
         limits = Limits()
         onlyFolders = nil
+        caseSensitive = false
+        wholeWord = false
         show()
         changed()
     }

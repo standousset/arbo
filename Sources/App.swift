@@ -257,9 +257,7 @@ final class CrumbButton: NSButton {
 final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate, NSToolbarDelegate {
     let window: NSWindow
     let field = NSSearchField()
-    let caseButton = NSButton(title: "Aa", target: nil, action: nil)   // match case on / off
     var caseSensitive = false
-    let wordButton = NSButton(title: "ab", target: nil, action: nil)   // whole word on / off
     var wholeWord = false
     /// true: only folders in the results. false: only files. nil: both.
     var onlyFolders: Bool?
@@ -478,30 +476,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
         // Top of the content: the query line, the filter chips, then the results line.
         // View and scan controls are in the toolbar.
-        let caseWidth: CGFloat = 40, filterWidth: CGFloat = 90
-        caseButton.setButtonType(.pushOnPushOff)
-        caseButton.bezelStyle = .rounded
-        caseButton.attributedTitle = NSAttributedString(string: "Aa", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
-        caseButton.toolTip = "Match case (off: capital and small letters are the same)"
-        caseButton.setAccessibilityLabel("Match case")
-        caseButton.target = self
-        caseButton.action = #selector(toggleCase)
-        caseButton.frame = NSRect(x: w - 12 - filterWidth - 2 * (caseWidth + 6), y: h - 34, width: caseWidth, height: 24)
-        caseButton.autoresizingMask = [.minXMargin, .minYMargin]
-        content.addSubview(caseButton)
-        wordButton.setButtonType(.pushOnPushOff)
-        wordButton.bezelStyle = .rounded
-        wordButton.attributedTitle = NSAttributedString(string: "ab", attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-        ])
-        wordButton.toolTip = "Whole word (a word ends at a space, dot, dash or underscore)"
-        wordButton.setAccessibilityLabel("Whole word")
-        wordButton.target = self
-        wordButton.action = #selector(toggleWord)
-        wordButton.frame = caseButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
-        wordButton.autoresizingMask = [.minXMargin, .minYMargin]
-        content.addSubview(wordButton)
+        let filterWidth: CGFloat = 90
         hiddenButton.setButtonType(.pushOnPushOff)
         hiddenButton.bezelStyle = .rounded
         hiddenButton.state = showHidden ? .on : .off
@@ -543,7 +518,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         }
         sizeControl.target = self
         sizeControl.action = #selector(sizeClicked)
-        field.frame = NSRect(x: 12, y: h - 38, width: w - 24 - filterWidth - 2 * (caseWidth + 6), height: 32)
+        field.frame = NSRect(x: 12, y: h - 38, width: w - 24 - filterWidth - 6, height: 32)
         field.autoresizingMask = [.width, .minYMargin]
         field.placeholderString = "Filter by name"
         field.setAccessibilityLabel("Filter by name")
@@ -557,7 +532,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         filterButton.bezelStyle = .rounded
         filterButton.image = Symbols.chevronDown
         filterButton.imagePosition = .imageTrailing
-        filterButton.toolTip = "Filter by type, size and number of files"
+        filterButton.toolTip = "Match case, whole word, type, size and number of files"
         filterButton.target = self
         filterButton.action = #selector(showFilters)
         filterButton.frame = NSRect(x: w - 12 - filterWidth, y: h - 34, width: filterWidth, height: 24)
@@ -846,7 +821,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     /// The popover stays on the button: the chips are built again at each change.
     @objc func showFilters() {
-        filterPopover.contentViewController = FilterPanel(limits, onlyFolders: onlyFolders) { [weak self] limits, only in
+        filterPopover.contentViewController = FilterPanel(limits, onlyFolders: onlyFolders, caseSensitive: caseSensitive,
+                                                          wholeWord: wholeWord) { [weak self] limits, only, cs, ww in
+            self?.caseSensitive = cs
+            self?.wholeWord = ww
             self?.limits = limits
             self?.onlyFolders = only
             self?.filtersChanged()
@@ -854,12 +832,14 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         filterPopover.show(relativeTo: filterButton.bounds, of: filterButton, preferredEdge: .maxY)
     }
 
-    /// The ✕ of a chip. Tag 0: size, 1: number of files, 2: type, 3: the blocked folders.
+    /// The ✕ of a chip. Tag 0: size, 1: number of files, 2: type, 3: the blocked folders, 4: case, 5: word.
     @objc func removeFilter(_ sender: NSButton) {
         switch sender.tag {
         case 0: limits.minSize = 0; limits.maxSize = .max
         case 1: limits.minFiles = 0; limits.maxFiles = .max; limits.emptyFolders = false
         case 2: onlyFolders = nil
+        case 4: caseSensitive = false
+        case 5: wholeWord = false
         default: break
         }
         filtersChanged()
@@ -877,7 +857,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     }
 
     func updateChips() {
-        let state = "\(limits) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
+        let state = "\(caseSensitive) \(wholeWord) \(limits) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
         guard state != chipState else { return }
         chipState = state
         chipsBar.views.forEach { $0.removeFromSuperview() }
@@ -902,6 +882,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             pair.setHuggingPriority(.required, for: .horizontal)   // else the first chip stretches
             chipsBar.addView(pair, in: .leading)
         }
+        if caseSensitive { chip("Match case", tag: 4) }
+        if wholeWord { chip("Whole word", tag: 5) }
         if let text = FilterPanel.sizeTitle(limits) { chip(text, tag: 0) }
         if let text = FilterPanel.filesTitle(limits) { chip(text, tag: 1) }
         if let only = onlyFolders { chip(only ? "Folders only" : "Files only", tag: 2) }
@@ -1291,10 +1273,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     // MARK: Query
 
-    @objc func toggleWord() {
-        wholeWord = wordButton.state == .on
-        refresh()
-    }
+    @objc func searchParts() { wholeWord = false; filtersChanged() }
 
     @objc func sizeClicked() { setTextSize(TextSize.points + (sizeControl.selectedSegment == 0 ? -1 : 1)) }
     @objc func smallerText() { setTextSize(TextSize.points - 1) }
@@ -1334,10 +1313,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     @objc func hiddenCommand() { hiddenButton.performClick(nil) }
 
-    @objc func toggleCase() {
-        caseSensitive = caseButton.state == .on
-        refresh()
-    }
+    @objc func ignoreCase() { caseSensitive = false; filtersChanged() }
 
     @objc func queryChanged() { deniedFilter = nil; refresh() }
 
@@ -1437,10 +1413,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
         // One button for each option that can hide a result.
         var actions: [(String, NSButton)] = []
-        if caseSensitive { actions.append(("Ignore case", caseButton)) }
-        if wholeWord { actions.append(("Search parts of words", wordButton)) }
         if !showHidden { actions.append(("Include hidden items", hiddenButton)) }
         var buttons = actions.map { NSButton(title: $0.0, target: $0.1, action: #selector(NSButton.performClick(_:))) }
+        if caseSensitive { buttons.append(NSButton(title: "Ignore case", target: self, action: #selector(ignoreCase))) }
+        if wholeWord { buttons.append(NSButton(title: "Search parts of words", target: self, action: #selector(searchParts))) }
         if onlyFolders != nil {
             buttons.append(NSButton(title: "Include files and folders", target: self, action: #selector(includeAllKinds)))
         }
