@@ -1089,14 +1089,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         // Home first, so that the tree comes quickly. The other folders follow, one at a time.
         let wanted = explored.filter { $0.hasPrefix(root + "/") }
         let outside = explored.subtracting(wanted).sorted { $0.count < $1.count }   // parents first
-        let current = generation, started = Date()
+        let current = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ix = Index.scanDisk(home: root, explored: wanted) { found, folder in
                 DispatchQueue.main.async { self?.showScanProgress(found, folder) }
-            }
-            if isSandboxed {   // test build: what could be read, and how fast
-                NSLog("ls: scan %d items, %d blocked by macOS, %d denied, %.0f ms",
-                      ix.count, ix.macBlockedCount, ix.deniedCount, Date().timeIntervalSince(started) * 1000)
             }
             DispatchQueue.main.async {
                 guard let self, self.generation == current else { return }
@@ -1121,7 +1117,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     /// At launch: the saved index shows at once, and a new scan replaces it. Without one, a first scan.
     func launch() {
-        guard grantAccess() else { NSApp.terminate(nil); return }
+        // Not `terminate`: the quit handler would save the list of opened folders before it is loaded.
+        guard grantAccess() else { exit(0) }
         let home = userHome
         byHand = Set(UserDefaults.standard.stringArray(forKey: "explored") ?? [])
         explored = byHand

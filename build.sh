@@ -3,8 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 # --sandbox: build/Arbo-sandbox.app, a test of the App Store security rules.
-OUT=build/Arbo.app
-[[ "${1:-}" == --sandbox ]] && OUT=build/Arbo-sandbox.app
+case "$*" in
+    "") OUT=build/Arbo.app ;;
+    --sandbox) OUT=build/Arbo-sandbox.app ;;
+    *) echo "usage: ./build.sh [--sandbox]" >&2; exit 2 ;;
+esac
 mkdir -p "$OUT/Contents/MacOS"
 swiftc -O -swift-version 5 -module-cache-path "${TMPDIR:-/tmp}/ls-modcache" Sources/*.swift -o "$OUT/Contents/MacOS/ls"
 cp Info.plist "$OUT/Contents/Info.plist"

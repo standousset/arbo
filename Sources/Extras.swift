@@ -375,6 +375,12 @@ let userHome: String = {
     return String(cString: user.pointee.pw_dir)
 }()
 
+/// The scan reads the real home folder: the access must include it.
+private func includesHome(_ url: URL) -> Bool {
+    let path = url.resolvingSymlinksInPath().path   // "/Volumes/Macintosh HD" is a link to "/"
+    return path == "/" || (userHome + "/").hasPrefix(path + "/")
+}
+
 /// In the sandbox the user must select what the app can read. The choice is kept as a bookmark.
 /// Returns false when the user cancels.
 func grantAccess() -> Bool {
@@ -383,8 +389,7 @@ func grantAccess() -> Bool {
     var stale = false
     if let data = UserDefaults.standard.data(forKey: key),
        let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, bookmarkDataIsStale: &stale),
-       !stale, url.startAccessingSecurityScopedResource() {
-        NSLog("ls: access restored for %@", url.path)
+       !stale, includesHome(url), url.startAccessingSecurityScopedResource() {
         return true
     }
     let panel = NSOpenPanel()
@@ -394,12 +399,17 @@ func grantAccess() -> Bool {
     panel.message = "Arbo reads file names and sizes only. Click “Give Access” to let it explore the whole disk."
     panel.prompt = "Give Access"
     NSApp.activate(ignoringOtherApps: true)
-    guard panel.runModal() == .OK, let url = panel.url else { return false }
-    // The panel already gives access for this launch. The bookmark gives it for the next ones.
-    do {
-        let data = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
-        UserDefaults.standard.set(data, forKey: key)
-    } catch { NSLog("ls: access not saved: %@", "\(error)") }
-    NSLog("ls: access given to %@", url.path)
-    return true
+    while true {
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        if includesHome(url) {
+            // The panel already gives access for this launch. The bookmark gives it for the next ones.
+            do {
+                let data = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+                UserDefaults.standard.set(data, forKey: key)
+            } catch { NSLog("ls: access not saved: %@", "\(error)") }
+            return true
+        }
+        panel.message = "This folder is too small: Arbo must also read your home folder. Select the disk, then click “Give Access”."
+        panel.directoryURL = URL(fileURLWithPath: "/")
+    }
 }
