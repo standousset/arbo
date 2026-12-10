@@ -779,10 +779,13 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         legendButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(legendButton)
         legend.isHidden = true
-        let size = legend.frame.size
-        legend.frame = NSRect(x: w - 12 - size.width, y: 32, width: size.width, height: size.height)
-        legend.autoresizingMask = [.minXMargin, .maxYMargin]
+        legend.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(legend)   // last view: above all the others
+        NSLayoutConstraint.activate([
+            legend.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            legend.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -32),
+            legend.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 8),
+        ])
         layoutTop()
         updatePills()
     }
