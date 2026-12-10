@@ -289,7 +289,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     let folderLabel = NSTextField(labelWithString: " ")        // folder being read
     let hintLabel = NSTextField(labelWithString: "If macOS asks for access to a folder, answer it.")
 
-    // Status pills (bottom bar)
+    // Status pills (title bar)
     let statePill = Controller.makePill()
     let crumbs = CrumbsBar()   // path of the focused folder, above the column headers
     var crumbNodes: [Int32] = []   // folders shown in the path line, empty when it is hidden
@@ -349,6 +349,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             setPill(statePill, "Scanning…", .systemOrange)
         }
         setPill(itemsPill, "\(ix.count.grouped) items")
+        itemsPill.isHidden = window.frame.width < Controller.narrowWidth
         setPill(matchesPill, matchPillText(), .systemBlue)
         (filterPopover.contentViewController as? FilterPanel)?.showCount(matchInfo?.total)
         setDeniedPill(macPill, mac: true, count: ix.macBlockedCount)
@@ -388,7 +389,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     func setPath(_ text: String?) {
         let style = NSMutableParagraphStyle()
-        style.alignment = .right
+        style.alignment = .left
         style.lineBreakMode = .byTruncatingMiddle
         pathButton.attributedTitle = NSAttributedString(string: text ?? "", attributes: [
             .font: NSFont.systemFont(ofSize: 11),
@@ -738,31 +739,25 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             collapse.widthAnchor.constraint(equalToConstant: 22),
         ])
 
-        // Bottom bar: status on the left, path of the selected line on the right (click to copy).
+        // Status of the disk. The toolbar shows it, next to the scan controls.
         statePill.status = .dot
         itemsPill.status = .detail
         for pill in [statePill, itemsPill] { pill.passthrough = true }
-        let bar = NSStackView(views: [statePill, itemsPill, macPill, adminPill])
-        bar.orientation = .horizontal
-        bar.spacing = 6
-        bar.alignment = .centerY
-        statePill.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
+        statePill.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true   // a long folder name is cut
+        // Bottom bar: path of the selected line, on the left (click to copy).
         pathButton.isBordered = false
-        pathButton.alignment = .right
+        pathButton.alignment = .left
         pathButton.lineBreakMode = .byTruncatingMiddle
         pathButton.toolTip = "Click to copy the full path"
         pathButton.target = self
         pathButton.action = #selector(copyPath)
         pathButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         pathButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for view in [bar, pathButton] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(view)
-            view.centerYAnchor.constraint(equalTo: content.bottomAnchor, constant: -13.5).isActive = true
-        }
+        pathButton.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(pathButton)
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            pathButton.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 12),
+            pathButton.centerYAnchor.constraint(equalTo: content.bottomAnchor, constant: -13.5),
+            pathButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             pathButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -36),
         ])
         window.minSize = NSSize(width: 760, height: 320)
@@ -792,9 +787,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     // MARK: Toolbar
 
     private static let toolbarItems = ["textSize", "hidden", "scan"].map { NSToolbarItem.Identifier($0) }
+    private static let narrowWidth: CGFloat = 900   // below it, the toolbar has no room for the number of items
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + Controller.toolbarItems
+        [NSToolbarItem.Identifier("status"), .flexibleSpace] + Controller.toolbarItems
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -805,6 +801,12 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
         switch id.rawValue {
+        case "status":
+            let stack = NSStackView(views: [statePill, itemsPill, macPill, adminPill])
+            stack.spacing = 6
+            item.view = stack
+            item.label = "Status"
+            item.isBordered = false   // plain text: a capsule would look like a button
         case "textSize": item.view = sizeControl; item.label = "Text size"
         case "hidden": item.view = hiddenButton; item.label = "Hidden items"
         case "scan":
@@ -814,6 +816,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         default: return nil
         }
         return item
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        itemsPill.isHidden = index == nil || window.frame.width < Controller.narrowWidth
     }
 
     // MARK: Filter chips
