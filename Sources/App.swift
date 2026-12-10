@@ -1553,7 +1553,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let hidden = name.hasPrefix(".")
         let isMac = isDenied && ix.macBlocked[Int(r.node)]
         (cell.icon.image, cell.icon.contentTintColor) = icon(of: r.node, in: ix, hidden: hidden)
-        cell.icon.alphaValue = (hidden && !isDenied) ? 0.5 : 1   // hidden items are dimmed, blocked ones are not
+        cell.icon.alphaValue = (hidden && !isDenied) ? hiddenIconAlpha : 1   // hidden items are dimmed, blocked ones are not
         cell.toolTip = isDenied ? (isMac ? "Blocked by macOS" : "Needs administrator")
             : ix.unexplored[Int(r.node)] ? "Not read yet. Press ⏎ to read this folder."
             : ix.partial[Int(r.node)] ? missingText(r.node) : nil

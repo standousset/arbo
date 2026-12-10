@@ -27,6 +27,21 @@ private final class TopClipView: NSClipView {
     override var isFlipped: Bool { true }
 }
 
+/// The scroll view of the legend. Each time the legend opens, it starts at the top and shows its scroller.
+private final class LegendScrollView: NSScrollView {
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        DispatchQueue.main.async {   // after the layout, which gives the height
+            self.contentView.scroll(to: .zero)
+            self.reflectScrolledClipView(self.contentView)
+            self.flashScrollers()   // shows that a low window hides some rows
+        }
+    }
+}
+
+/// Opacity of the icon of a hidden item, in the tree and in the legend.
+let hiddenIconAlpha: CGFloat = 0.7
+
 /// The meaning of the icons and signs of the tree. One column, which scrolls in a low window.
 func legendPanel() -> NSView {
     func icon(_ image: NSImage?, _ color: NSColor, alpha: CGFloat = 1) -> NSView {
@@ -44,11 +59,11 @@ func legendPanel() -> NSView {
     // need no words.
     let sections: [(title: String, groups: [[(NSView, String)]])] = [
         ("Icons",
-         [[(icon(Symbols.hiddenFolder, .systemBlue, alpha: 0.8), "Hidden folder (name starts with “.”)"),
-           (icon(Symbols.hiddenFile, .secondaryLabelColor), "Hidden file")],
+         [[(icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)"),
+           (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file")],
           [(icon(Symbols.partialFolder, .systemBlue), "Partly read"),
            (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet"),
-           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS"),
+           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS (⏎ opens Settings)"),
            (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")]]),
         ("Signs",
          [[(sign("≥"), "Minimum value, partial count"), (sign("?"), "Unknown value")]]),
@@ -80,11 +95,12 @@ func legendPanel() -> NSView {
     grid.column(at: 0).xPlacement = .center
     let size = grid.fittingSize
     grid.frame = NSRect(origin: .zero, size: size)
-    let scroll = NSScrollView()
+    let scroll = LegendScrollView()
     scroll.contentView = TopClipView()   // a low window shows the start of the list
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
+    scroll.scrollerStyle = .overlay   // a classic scroller would take width from the text
     scroll.documentView = grid
     scroll.translatesAutoresizingMaskIntoConstraints = false
     let view = NSBox()
