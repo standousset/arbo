@@ -1,10 +1,10 @@
 #!/bin/bash
-# Build ~/Dev/ls-app/build/ls.app
+# Build ~/Dev/ls-app/build/Arbo.app
 set -euo pipefail
 cd "$(dirname "$0")"
-# --sandbox: build/ls-sandbox.app, a test of the App Store security rules.
-OUT=build/ls.app
-[[ "${1:-}" == --sandbox ]] && OUT=build/ls-sandbox.app
+# --sandbox: build/Arbo-sandbox.app, a test of the App Store security rules.
+OUT=build/Arbo.app
+[[ "${1:-}" == --sandbox ]] && OUT=build/Arbo-sandbox.app
 mkdir -p "$OUT/Contents/MacOS"
 swiftc -O -swift-version 5 -module-cache-path "${TMPDIR:-/tmp}/ls-modcache" Sources/*.swift -o "$OUT/Contents/MacOS/ls"
 cp Info.plist "$OUT/Contents/Info.plist"
