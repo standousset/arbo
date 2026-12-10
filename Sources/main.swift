@@ -147,6 +147,8 @@ func selftest() -> Bool {
     if dots.match("inside").hits != 1 || dots.match("inside", showHidden: false).hits != 0
         || dots.match("secret", showHidden: false).hits != 0 { print("FAIL hide in search"); ok = false }
     try! fm.removeItem(atPath: root + "/.dot"); try! fm.removeItem(atPath: root + "/s/.secret")
+    // A type filter alone, without a search, gives results
+    if ix.match("", folders: true).hits == 0 || ix.match("", folders: false).hits == 0 || ix.match("").hits != 0 { print("FAIL type filter alone"); ok = false }
     // The root can be closed, in the tree and in the results
     if names(ix.rows(matches: nil, expanded: [0])) != ["root"] { print("FAIL close root in tree"); ok = false }
     if names(ix.rows(matches: vis, expanded: [], toggled: [0])) != ["root"] { print("FAIL close root in results"); ok = false }

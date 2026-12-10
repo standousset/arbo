@@ -44,6 +44,7 @@ enum Symbols {
     static let deniedFolder = make("hand.raised.fill", size: 13)
     static let unexploredFolder = make("questionmark.folder.fill", size: 13)
     static let collapse = make("rectangle.compress.vertical", size: 12, weight: .medium)
+    static let removeFilter = make("xmark.circle.fill", size: 12)
     static let eye = make("eye", size: 12, weight: .medium)
     static let eyeSlash = make("eye.slash", size: 12, weight: .medium)
     static let noMatch = make("magnifyingglass", size: 40, weight: .light)
@@ -172,7 +173,7 @@ final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
     var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
     // Read-only status: plain text, no capsule. A capsule always means "you can click this".
-    enum Status { case dot, detail }   // dot: colored dot before the text. detail: "·" before the text.
+    enum Status { case dot, detail, plain }   // dot: colored dot before the text. detail: "·" before the text. plain: text only.
     var status: Status?
 
     override var intrinsicContentSize: NSSize {
@@ -198,7 +199,7 @@ final class PillButton: NSButton {
             .foregroundColor: color == nil || status != nil ? NSColor.secondaryLabelColor : NSColor.white,
             .paragraphStyle: style,
         ])
-        if let status {
+        if let status, status != .plain {
             let mark = status == .dot ? "● " : "· "
             let markColor = status == .dot ? color ?? .secondaryLabelColor : .tertiaryLabelColor
             title.insert(NSAttributedString(string: mark, attributes: [
@@ -253,29 +254,31 @@ final class CrumbButton: NSButton {
     }
 }
 
-final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate {
+final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate, NSToolbarDelegate {
     let window: NSWindow
     let field = NSSearchField()
     let caseButton = NSButton(title: "Aa", target: nil, action: nil)   // match case on / off
     var caseSensitive = false
     let wordButton = NSButton(title: "ab", target: nil, action: nil)   // whole word on / off
     var wholeWord = false
-    let kindControl = NSSegmentedControl(images: [Symbols.folder ?? NSImage(), Symbols.file ?? NSImage()],
-                                         trackingMode: .selectAny, target: nil, action: nil)   // results: folders, files
-    var lastKinds = [true, true]
-    let sizeMenu = NSPopUpButton(frame: .zero, pullsDown: false)
-    let filesMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    var sizeChoice = 0             // index in `sizeChoices`, 0: no filter
+    var filesChoice = 0            // index in `filesChoices`, 0: no filter
+    /// true: only folders in the results. false: only files. nil: both.
+    var onlyFolders: Bool?
+    let addFilterButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    let chipsBar = NSStackView()   // one chip for each active filter
+    var chipState = ""
+    let resultsBar = NSView()      // line above the tree: location on the left, match count on the right
+    let wholeLabel = NSTextField(labelWithString: "Whole disk")   // location when no folder is focused
     static let sizeChoices: [(String, Int64)] = [("Any size", 0), ("> 10 MB", 10_000_000), ("> 100 MB", 100_000_000),
                                                  ("> 1 GB", 1_000_000_000), ("> 10 GB", 10_000_000_000)]
     static let filesChoices: [(String, Int)] = [("Any files", 0), ("> 100 files", 101), ("> 1 000 files", 1001),
                                                 ("> 10 000 files", 10001), ("Empty folders", -1)]
     var limits: Limits {
-        let files = Controller.filesChoices[max(0, filesMenu.indexOfSelectedItem)].1
-        return Limits(minSize: Controller.sizeChoices[max(0, sizeMenu.indexOfSelectedItem)].1,
-                      minFiles: max(0, files), emptyFolders: files < 0)
+        let files = Controller.filesChoices[filesChoice].1
+        return Limits(minSize: Controller.sizeChoices[sizeChoice].1, minFiles: max(0, files), emptyFolders: files < 0)
     }
-    /// true: only folders in the results. false: only files. nil: both.
-    var onlyFolders: Bool? { lastKinds == [true, true] ? nil : lastKinds[0] }
+    var filtering: Bool { limits.isActive || onlyFolders != nil }
     let hiddenButton = NSButton(title: "", target: nil, action: nil)   // show hidden items on / off
     var showHidden = UserDefaults.standard.object(forKey: "showHidden") as? Bool ?? true
     var activeLimits = Limits()   // limits of the results on screen (for the highlight)
@@ -338,6 +341,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func updatePills() {
         updateScanAll()
         updateCrumbs()
+        updateChips()
         guard let ix = index else {
             setPill(statePill, "Scanning…", .systemOrange)
             setPill(itemsPill, nil); setPill(matchesPill, nil); setPill(macPill, nil); setPill(adminPill, nil)
@@ -387,7 +391,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func setPath(_ text: String?) {
         let style = NSMutableParagraphStyle()
-        style.alignment = .left
+        style.alignment = .right
         style.lineBreakMode = .byTruncatingMiddle
         pathButton.attributedTitle = NSAttributedString(string: text ?? "", attributes: [
             .font: NSFont.systemFont(ofSize: 11),
@@ -413,8 +417,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let mac = sender === macPill
         focus = 0   // the pill counts the whole disk, so its list shows the whole disk
         deniedFilter = deniedFilter == mac ? nil : mac
-        sizeMenu.selectItem(at: 0)
-        filesMenu.selectItem(at: 0)
+        resetFilters()
         refresh()
     }
 
@@ -457,13 +460,20 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
+        let toolbar = NSToolbar(identifier: "ls.toolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
         window.setFrameAutosaveName("ls.main")
 
         let content = window.contentView!
         let w = content.bounds.width, h = content.bounds.height
 
-        // Header, two lines: status and view controls, then the search field with its options.
-        let caseWidth: CGFloat = 40
+        // Top of the content: the query line, the filter chips, then the results line.
+        // View and scan controls are in the toolbar.
+        let caseWidth: CGFloat = 40, filterWidth: CGFloat = 90
         caseButton.setButtonType(.pushOnPushOff)
         caseButton.bezelStyle = .rounded
         caseButton.attributedTitle = NSAttributedString(string: "Aa", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
@@ -471,7 +481,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         caseButton.setAccessibilityLabel("Match case")
         caseButton.target = self
         caseButton.action = #selector(toggleCase)
-        caseButton.frame = NSRect(x: w - 12 - 3 * caseWidth - 12, y: h - 68, width: caseWidth, height: 24)
+        caseButton.frame = NSRect(x: w - 12 - filterWidth - 2 * (caseWidth + 6), y: h - 34, width: caseWidth, height: 24)
         caseButton.autoresizingMask = [.minXMargin, .minYMargin]
         content.addSubview(caseButton)
         wordButton.setButtonType(.pushOnPushOff)
@@ -487,13 +497,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         wordButton.frame = caseButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
         wordButton.autoresizingMask = [.minXMargin, .minYMargin]
         content.addSubview(wordButton)
-        let collapse = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
-        collapse.bezelStyle = .rounded
-        collapse.toolTip = "Collapse all folders (⌥⌘←)"
-        collapse.setAccessibilityLabel("Collapse all folders")
-        collapse.frame = wordButton.frame.offsetBy(dx: caseWidth + 6, dy: 0)
-        collapse.autoresizingMask = [.minXMargin, .minYMargin]
-        content.addSubview(collapse)
         hiddenButton.setButtonType(.pushOnPushOff)
         hiddenButton.bezelStyle = .rounded
         hiddenButton.state = showHidden ? .on : .off
@@ -502,9 +505,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         hiddenButton.setAccessibilityLabel("Show hidden files and folders")
         hiddenButton.target = self
         hiddenButton.action = #selector(toggleHidden)
-        let allWidth: CGFloat = 100
-        scanAllButton.frame = NSRect(x: w - 12 - allWidth, y: h - 34, width: allWidth, height: 24)
-        scanAllButton.autoresizingMask = [.minXMargin, .minYMargin]
         scanAllButton.autoenablesItems = false
         scanAllButton.addItem(withTitle: "Scan")   // title of a pull-down button
         scanAllButton.item(at: 0)?.image = Symbols.refresh
@@ -519,20 +519,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         scanItem("Read the Rest of the Disk", #selector(scanAllDisk))
         scanAllButton.toolTip = "Refresh: read again all that is read (⌘R). Read the rest: the folders with an orange icon."
         scanAllButton.isEnabled = false
-        content.addSubview(scanAllButton)
         stopButton.bezelStyle = .rounded
         stopButton.image = Symbols.stop
         stopButton.imagePosition = .imageLeading
         stopButton.toolTip = "Stop the scan. The folders already read stay."
         stopButton.target = self
         stopButton.action = #selector(stopScanAll)
-        stopButton.frame = scanAllButton.frame
-        stopButton.autoresizingMask = scanAllButton.autoresizingMask
         stopButton.isHidden = true
-        content.addSubview(stopButton)
-        hiddenButton.frame = NSRect(x: scanAllButton.frame.minX - 6 - caseWidth, y: h - 34, width: caseWidth, height: 24)
-        hiddenButton.autoresizingMask = [.minXMargin, .minYMargin]
-        content.addSubview(hiddenButton)
+        scanAllButton.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        sizeControl.frame = NSRect(x: 0, y: 0, width: 76, height: 24)
         sizeControl.setToolTip("Smaller text (⌘-)", forSegment: 0)
         sizeControl.setToolTip("Larger text (⌘+)", forSegment: 1)
         // Segments show images only: the spoken name is the description of a private copy of the image.
@@ -543,10 +538,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         sizeControl.target = self
         sizeControl.action = #selector(sizeClicked)
-        sizeControl.frame = NSRect(x: hiddenButton.frame.minX - 8 - 76, y: h - 34, width: 76, height: 24)
-        sizeControl.autoresizingMask = [.minXMargin, .minYMargin]
-        content.addSubview(sizeControl)
-        field.frame = NSRect(x: 12, y: h - 72, width: w - 24 - 3 * (caseWidth + 6) - 310, height: 32)
+        field.frame = NSRect(x: 12, y: h - 38, width: w - 24 - filterWidth - 2 * (caseWidth + 6), height: 32)
         field.autoresizingMask = [.width, .minYMargin]
         field.placeholderString = "Filter by name"
         field.setAccessibilityLabel("Filter by name")
@@ -557,36 +549,24 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         field.action = #selector(queryChanged)
         field.sendsSearchStringImmediately = true
         content.addSubview(field)
-        for (i, tip) in ["Folders in the results", "Files in the results"].enumerated() {
-            kindControl.setSelected(true, forSegment: i)
-            kindControl.setToolTip(tip, forSegment: i)
-            let image = kindControl.image(forSegment: i)?.copy() as? NSImage
-            image?.accessibilityDescription = tip
-            kindControl.setImage(image, forSegment: i)
+        addFilterButton.bezelStyle = .rounded
+        addFilterButton.toolTip = "Add a filter"
+        addFilterButton.setAccessibilityLabel("Add a filter")
+        addFilterButton.addItem(withTitle: "+ Filter")   // title of a pull-down button
+        for (title, entries, action) in filterGroups() {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.submenu = menu(entries, action)
+            addFilterButton.menu?.addItem(item)
         }
-        kindControl.target = self
-        kindControl.action = #selector(kindClicked)
-        kindControl.frame = NSRect(x: caseButton.frame.minX - 6 - 70, y: caseButton.frame.minY, width: 70, height: 24)
-        kindControl.autoresizingMask = [.minXMargin, .minYMargin]
-        content.addSubview(kindControl)
-        var right = kindControl.frame.minX - 6
-        for (menu, titles, width, tip) in [
-            (filesMenu, Controller.filesChoices.map { $0.0 }, CGFloat(124), "Folders by number of files, at all levels"),
-            (sizeMenu, Controller.sizeChoices.map { $0.0 }, CGFloat(98), "Files and folders by size on disk")] {
-            menu.addItems(withTitles: titles)
-            menu.toolTip = tip
-            menu.setAccessibilityLabel(tip)
-            menu.target = self
-            menu.action = #selector(limitsChanged)
-            menu.frame = NSRect(x: right - width, y: caseButton.frame.minY, width: width, height: 24)
-            menu.autoresizingMask = [.minXMargin, .minYMargin]
-            content.addSubview(menu)
-            right -= width + 6
-        }
-        let topLine = NSBox(frame: NSRect(x: 0, y: h - 80, width: w, height: 1))
-        topLine.boxType = .separator
-        topLine.autoresizingMask = [.width, .minYMargin]
-        content.addSubview(topLine)
+        addFilterButton.frame = NSRect(x: w - 12 - filterWidth, y: h - 34, width: filterWidth, height: 24)
+        addFilterButton.autoresizingMask = [.minXMargin, .minYMargin]
+        content.addSubview(addFilterButton)
+        chipsBar.orientation = .horizontal
+        chipsBar.spacing = 12
+        chipsBar.alignment = .centerY
+        chipsBar.autoresizingMask = [.width, .minYMargin]
+        chipsBar.isHidden = true
+        content.addSubview(chipsBar)
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         column.title = "Name"
@@ -635,7 +615,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         order = Controller.order(for: table.sortDescriptors.first)
 
         // Same side margins as the header. The right margin holds the scroll bar, next to the columns.
-        scroll.frame = NSRect(x: 12, y: 28, width: w - 12, height: h - 28 - 80)
+        scroll.frame = NSRect(x: 12, y: 28, width: w - 12, height: h - 28)   // the height comes from layoutTop()
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 12)
         scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -12)
@@ -741,61 +721,81 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             pill.target = self
             pill.action = #selector(toggleDenied(_:))
         }
-        // Status pills: first line of the header. Plain status text first, then the clickable chips.
-        statePill.status = .dot
-        itemsPill.status = .detail
-        matchesPill.status = .detail
-        for pill in [statePill, itemsPill, matchesPill] { pill.passthrough = true }
-        let bar = NSStackView(views: [statePill, itemsPill, matchesPill, macPill, adminPill])
-        bar.orientation = .horizontal
-        bar.spacing = 6
-        bar.alignment = .centerY
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(bar)
-        // Path line of the focused folder: takes its room from the tree, only while a folder is focused.
+        // Results line: where the list comes from, and how many matches it has.
+        let separator = NSBox(frame: NSRect(x: 0, y: Controller.resultsHeight - 1, width: w, height: 1))
+        separator.boxType = .separator
+        separator.autoresizingMask = [.width, .minYMargin]
+        resultsBar.frame = NSRect(x: 0, y: h - Controller.queryHeight - Controller.resultsHeight, width: w, height: Controller.resultsHeight)
+        resultsBar.autoresizingMask = [.width, .minYMargin]
+        resultsBar.addSubview(separator)
         crumbs.orientation = .horizontal
         crumbs.spacing = 2
         crumbs.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         crumbs.alignment = .centerY
-        crumbs.frame = NSRect(x: 12, y: h - 80 - Controller.crumbsHeight + 4, width: w - 24, height: Controller.crumbsHeight - 6)
-        crumbs.autoresizingMask = [.width, .minYMargin]
-        crumbs.setClippingResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)   // above the parents (480) and the focused folder (490): they shrink, nothing is cut; below the fixed frame: never makes the window wider
+        crumbs.setClippingResistancePriority(NSLayoutConstraint.Priority(495), for: .horizontal)   // above the parents (480) and the focused folder (490): they shrink, nothing is cut; below the window size: never makes the window wider
         crumbs.isHidden = true
-        content.addSubview(crumbs)
-        NSLayoutConstraint.activate([   // same line as the Scan button, at all window sizes
-            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            bar.centerYAnchor.constraint(equalTo: scanAllButton.centerYAnchor),
-            bar.trailingAnchor.constraint(lessThanOrEqualTo: sizeControl.leadingAnchor, constant: -8),
+        wholeLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        wholeLabel.textColor = .secondaryLabelColor
+        let collapse = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
+        collapse.isBordered = false
+        collapse.contentTintColor = .secondaryLabelColor
+        collapse.toolTip = "Collapse all folders (⌥⌘←)"
+        collapse.setAccessibilityLabel("Collapse all folders")
+        matchesPill.status = .plain
+        matchesPill.passthrough = true
+        for view in [crumbs, wholeLabel, matchesPill, collapse] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            resultsBar.addSubview(view)
+            view.centerYAnchor.constraint(equalTo: resultsBar.centerYAnchor).isActive = true
+        }
+        content.addSubview(resultsBar)
+        NSLayoutConstraint.activate([
+            crumbs.leadingAnchor.constraint(equalTo: resultsBar.leadingAnchor, constant: 12),
+            crumbs.trailingAnchor.constraint(equalTo: matchesPill.leadingAnchor, constant: -8),
+            crumbs.heightAnchor.constraint(equalToConstant: 24),
+            wholeLabel.leadingAnchor.constraint(equalTo: resultsBar.leadingAnchor, constant: 16),
+            matchesPill.trailingAnchor.constraint(equalTo: collapse.leadingAnchor, constant: -8),
+            collapse.trailingAnchor.constraint(equalTo: resultsBar.trailingAnchor, constant: -14),
+            collapse.widthAnchor.constraint(equalToConstant: 22),
         ])
 
-        // Bottom bar: path of the selected line on the left (click to copy), key hints on the right.
-        let keysWidth: CGFloat = 420
+        // Bottom bar: status on the left, path of the selected line on the right (click to copy).
+        statePill.status = .dot
+        itemsPill.status = .detail
+        for pill in [statePill, itemsPill] { pill.passthrough = true }
+        let bar = NSStackView(views: [statePill, itemsPill, macPill, adminPill])
+        bar.orientation = .horizontal
+        bar.spacing = 6
+        bar.alignment = .centerY
+        statePill.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
         pathButton.isBordered = false
-        pathButton.alignment = .left
+        pathButton.alignment = .right
         pathButton.lineBreakMode = .byTruncatingMiddle
         pathButton.toolTip = "Click to copy the full path"
         pathButton.target = self
         pathButton.action = #selector(copyPath)
-        pathButton.frame = NSRect(x: 12, y: 5, width: w - 60 - keysWidth, height: 18)
-        pathButton.autoresizingMask = [.width, .maxYMargin]
-        content.addSubview(pathButton)
+        pathButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pathButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for view in [bar, pathButton] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+            view.centerYAnchor.constraint(equalTo: content.bottomAnchor, constant: -13.5).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            pathButton.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 12),
+            pathButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -36),
+        ])
         window.minSize = NSSize(width: 760, height: 320)
         let bottomLine = NSBox(frame: NSRect(x: 0, y: 27, width: w, height: 1))
         bottomLine.boxType = .separator
         bottomLine.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(bottomLine)
-        let keys = NSTextField(labelWithString: "↑↓ move   ←→ open   2×click focus   esc exit focus   ⏎ Finder   ⌘C copy")
-        keys.font = .systemFont(ofSize: 11)
-        keys.textColor = .secondaryLabelColor
-        keys.alignment = .right
-        keys.frame = NSRect(x: w - 36 - keysWidth, y: 6, width: keysWidth, height: 15)
-        keys.autoresizingMask = [.minXMargin, .maxYMargin]
-        content.addSubview(keys)
         legendButton.image = NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: "Legend")
         legendButton.imagePosition = .imageOnly
         legendButton.isBordered = false
         legendButton.contentTintColor = .secondaryLabelColor
-        legendButton.toolTip = "What the icons mean"
+        legendButton.toolTip = "What the icons mean, and the keys"
         legendButton.target = self
         legendButton.action = #selector(toggleLegend)
         legendButton.frame = NSRect(x: w - 30, y: 5, width: 18, height: 18)
@@ -806,7 +806,141 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         legend.frame = NSRect(x: w - 12 - size.width, y: 32, width: size.width, height: size.height)
         legend.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(legend)   // last view: above all the others
+        layoutTop()
         updatePills()
+    }
+
+    // MARK: Toolbar
+
+    private static let toolbarItems = ["textSize", "hidden", "scan"].map { NSToolbarItem.Identifier($0) }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace] + Controller.toolbarItems
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: id)
+        switch id.rawValue {
+        case "textSize": item.view = sizeControl; item.label = "Text size"
+        case "hidden": item.view = hiddenButton; item.label = "Hidden items"
+        case "scan":
+            let stack = NSStackView(views: [scanAllButton, stopButton])   // one of the two is hidden
+            item.view = stack
+            item.label = "Scan"
+        default: return nil
+        }
+        return item
+    }
+
+    // MARK: Filter chips
+
+    static let queryHeight: CGFloat = 44, chipsHeight: CGFloat = 30, resultsHeight: CGFloat = 32
+
+    private func filterGroups() -> [(String, [(String, Int)], Selector)] {
+        [("Size", Controller.sizeChoices.indices.dropFirst().map { (Controller.sizeChoices[$0].0, $0) }, #selector(pickSize(_:))),
+         ("Number of files", Controller.filesChoices.indices.dropFirst().map { (Controller.filesChoices[$0].0, $0) }, #selector(pickFiles(_:))),
+         ("Type", [("Folders only", 0), ("Files only", 1)], #selector(pickKind(_:)))]
+    }
+
+    private func menu(_ entries: [(String, Int)], _ action: Selector, checked: Int? = nil) -> NSMenu {
+        let menu = NSMenu()
+        for (title, tag) in entries {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+            item.state = tag == checked ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc func pickSize(_ sender: NSMenuItem) { sizeChoice = sender.tag; filtersChanged() }
+    @objc func pickFiles(_ sender: NSMenuItem) { filesChoice = sender.tag; filtersChanged() }
+    @objc func pickKind(_ sender: NSMenuItem) { onlyFolders = sender.tag == 0; filtersChanged() }
+
+    /// The ✕ of a chip. The tag is the position of the filter in `filterGroups()`, 3: the blocked folders.
+    @objc func removeFilter(_ sender: NSButton) {
+        switch sender.tag {
+        case 0: sizeChoice = 0
+        case 1: filesChoice = 0
+        case 2: onlyFolders = nil
+        default: break
+        }
+        filtersChanged()
+    }
+
+    func filtersChanged() {
+        deniedFilter = nil
+        refresh()
+        updateChips()
+    }
+
+    private func resetFilters() {
+        sizeChoice = 0
+        filesChoice = 0
+        onlyFolders = nil
+    }
+
+    func updateChips() {
+        let state = "\(sizeChoice) \(filesChoice) \(String(describing: onlyFolders)) \(String(describing: deniedFilter))"
+        guard state != chipState else { return }
+        chipState = state
+        chipsBar.views.forEach { $0.removeFromSuperview() }
+        let groups = filterGroups()
+        func chip(_ title: String, tag: Int, menu: NSMenu?) {
+            let value: NSControl
+            if let menu {
+                let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+                popup.bezelStyle = .rounded
+                menu.insertItem(withTitle: title, action: nil, keyEquivalent: "", at: 0)
+                popup.menu = menu
+                popup.setAccessibilityLabel("Filter: \(title)")
+                value = popup
+            } else {
+                value = NSTextField(labelWithString: title)
+            }
+            let close = NSButton(image: Symbols.removeFilter ?? NSImage(), target: self, action: #selector(removeFilter(_:)))
+            close.isBordered = false
+            close.contentTintColor = .secondaryLabelColor
+            close.tag = tag
+            close.toolTip = "Remove this filter"
+            close.setAccessibilityLabel("Remove filter \(title)")
+            let pair = NSStackView(views: [value, close])
+            pair.spacing = 3
+            pair.setHuggingPriority(.required, for: .horizontal)   // else the first chip stretches
+            chipsBar.addView(pair, in: .leading)
+        }
+        if sizeChoice > 0 {
+            chip("Size " + Controller.sizeChoices[sizeChoice].0, tag: 0, menu: menu(groups[0].1, groups[0].2, checked: sizeChoice))
+        }
+        if filesChoice > 0 {
+            chip(Controller.filesChoices[filesChoice].0, tag: 1, menu: menu(groups[1].1, groups[1].2, checked: filesChoice))
+        }
+        if let only = onlyFolders {
+            chip(only ? "Folders only" : "Files only", tag: 2, menu: menu(groups[2].1, groups[2].2, checked: only ? 0 : 1))
+        }
+        if let mac = deniedFilter { chip(mac ? "Blocked by macOS" : "Needs administrator", tag: 3, menu: nil) }
+        layoutTop()
+    }
+
+    /// Place the chips and results lines, and give the rest of the height to the tree.
+    func layoutTop() {
+        guard let content = window.contentView else { return }
+        let w = content.bounds.width, h = content.bounds.height
+        chipsBar.isHidden = chipsBar.views.isEmpty
+        let chips = chipsBar.isHidden ? 0 : Controller.chipsHeight
+        chipsBar.frame = NSRect(x: 12, y: h - Controller.queryHeight - chips + 4, width: w - 24, height: 24)
+        let top = h - Controller.queryHeight - chips - Controller.resultsHeight
+        resultsBar.frame = NSRect(x: 0, y: top, width: w, height: Controller.resultsHeight)
+        for view in [scroll, emptyView, scanView] {
+            view.frame.size.height = top - view.frame.minY
+        }
+        updateSticky(force: true)
     }
 
     /// Show or hide the legend. A click elsewhere or the Escape key closes it.
@@ -1101,29 +1235,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     /// Menu command: same as a click on the button.
-    /// At least one kind stays on: a click on the only one switches to the other.
-    @objc func kindClicked() {
-        var kinds = [kindControl.isSelected(forSegment: 0), kindControl.isSelected(forSegment: 1)]
-        if kinds == [false, false] { kinds = [!lastKinds[0], !lastKinds[1]] }
-        setKinds(kinds)
-    }
-
-    @objc func limitsChanged() { deniedFilter = nil; refresh() }
-
     @objc func clearLimits() {
-        sizeMenu.selectItem(at: 0)
-        filesMenu.selectItem(at: 0)
-        limitsChanged()
+        sizeChoice = 0
+        filesChoice = 0
+        filtersChanged()
     }
 
-    @objc func includeAllKinds() { setKinds([true, true]) }
-
-    private func setKinds(_ kinds: [Bool]) {
-        lastKinds = kinds
-        for (i, on) in kinds.enumerated() { kindControl.setSelected(on, forSegment: i) }
-        deniedFilter = nil
-        refresh()
-    }
+    @objc func includeAllKinds() { onlyFolders = nil; filtersChanged() }
 
     @objc func hiddenCommand() { hiddenButton.performClick(nil) }
 
@@ -1159,7 +1277,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         let lim = limits
         let name = q.count < minQueryLength ? "" : q
-        if name.isEmpty && !lim.isActive {
+        if name.isEmpty && !filtering {
             showEmpty(nil)
             activeQuery = ""
             activeLimits = Limits()
@@ -1247,8 +1365,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func clearSearch() {
         field.stringValue = ""
         deniedFilter = nil
-        sizeMenu.selectItem(at: 0)
-        filesMenu.selectItem(at: 0)
+        resetFilters()
         refresh()
         window.makeFirstResponder(field)
     }
@@ -1491,8 +1608,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         return (image, color)
     }
 
-    static let crumbsHeight: CGFloat = 34   // the strip and the space around it
-
     /// "/ › Users › ~ › folder        Exit focus  esc": each parent is a button that moves the focus up to it.
     func updateCrumbs() {
         var nodes: [Int32] = []
@@ -1504,14 +1619,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         let path = nodes.isEmpty ? "" : index!.path(of: focus)
         let state = path + nodes.map { index!.partial[Int($0)] ? "?" : "." }.joined()   // the icons can change too
-        guard nodes != crumbNodes || state != crumbState, let content = window.contentView else { return }
+        guard nodes != crumbNodes || state != crumbState else { return }
         crumbNodes = nodes
         crumbState = state
         crumbs.isHidden = nodes.isEmpty
-        let top = content.bounds.height - 80 - (nodes.isEmpty ? 0 : Controller.crumbsHeight)
-        for view in [scroll, emptyView, scanView] {
-            view.frame.size.height = top - view.frame.minY
-        }
+        wholeLabel.isHidden = !nodes.isEmpty
         crumbs.views.forEach { $0.removeFromSuperview() }
         guard let ix = index, !nodes.isEmpty else { return }
         for (i, node) in nodes.enumerated() {
@@ -1585,8 +1697,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         focus = rows[row].node
         deniedFilter = nil
         field.stringValue = ""   // show the content of the folder, not the search that found it
-        sizeMenu.selectItem(at: 0)
-        filesMenu.selectItem(at: 0)
+        resetFilters()
         toggled = []
         table.deselectAll(nil)
         refresh()
@@ -1655,7 +1766,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         case #selector(NSResponder.moveRight(_:)): return (browsing || field.stringValue.isEmpty) && arrow(1)
         case #selector(NSResponder.cancelOperation(_:)):
             // Leaving the focus puts the earlier search back: the same key press must not clear it.
-            if focus != 0 && field.stringValue.isEmpty && !limits.isActive && deniedFilter == nil {
+            if focus != 0 && field.stringValue.isEmpty && !filtering && deniedFilter == nil {
                 exitFocus()
                 return true
             }

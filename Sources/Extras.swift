@@ -47,6 +47,8 @@ func legendPanel() -> NSView {
          (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")],
         [(sign("≥"), "Minimum value: some content is not counted"),
          (sign("?"), "Unknown value")],
+        [(sign("↑↓"), "Move"), (sign("←→"), "Close, open"), (sign("2×click"), "Focus on a folder"),
+         (sign("esc"), "Exit focus, clear the search"), (sign("⏎"), "Show in Finder"), (sign("⌘C"), "Copy the path")],
     ]
     let grid = NSGridView(views: groups.joined().map { [$0.0, NSTextField(labelWithString: $0.1)] })
     var first = 0

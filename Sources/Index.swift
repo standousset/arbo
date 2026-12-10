@@ -421,8 +421,8 @@ final class Index {
                showHidden: Bool = true, folders: Bool? = nil, limits: Limits = Limits(),
                under: Int32 = 0) -> (vis: [UInt8], hits: Int) {
         let needle = Array((caseSensitive ? query : query.lowercased()).utf8)
-        // With limits and no query, every item is a candidate.
-        guard count > 0, !needle.isEmpty || limits.isActive else { return ([UInt8](repeating: 0, count: count), 0) }
+        // With a filter and no query, every item is a candidate.
+        guard count > 0, !needle.isEmpty || limits.isActive || folders != nil else { return ([UInt8](repeating: 0, count: count), 0) }
 
         let buffer = caseSensitive ? names : lower
         let offsets = caseSensitive ? nameOff : lowOff
