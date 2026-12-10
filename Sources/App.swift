@@ -1061,7 +1061,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     @objc func rescan() {
         guard index != nil, exploring.isEmpty, !updating else { return }   // a scan is already running
-        startScan(root: NSHomeDirectory())
+        startScan(root: userHome)
     }
 
     func startScan(root: String) {
@@ -1120,7 +1120,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     /// At launch: the saved index shows at once, and a new scan replaces it. Without one, a first scan.
     func launch() {
-        let home = NSHomeDirectory()
+        // Not `terminate`: the quit handler would save the list of opened folders before it is loaded.
+        guard grantAccess() else { exit(0) }
+        let home = userHome
         byHand = Set(UserDefaults.standard.stringArray(forKey: "explored") ?? [])
         explored = byHand
         guard let saved = Index.load(from: Controller.savedIndex), saved.path(of: saved.homeNode) == home else {
