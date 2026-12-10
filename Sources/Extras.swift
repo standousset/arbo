@@ -31,6 +31,7 @@ private final class TopClipView: NSClipView {
 private final class LegendScrollView: NSScrollView {
     override func viewDidUnhide() {
         super.viewDidUnhide()
+        scrollerStyle = .overlay   // the system can reset it; a classic scroller would take width from the text
         DispatchQueue.main.async {   // after the layout, which gives the height
             self.contentView.scroll(to: .zero)
             self.reflectScrolledClipView(self.contentView)
@@ -100,7 +101,6 @@ func legendPanel() -> NSView {
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
-    scroll.scrollerStyle = .overlay   // a classic scroller would take width from the text
     scroll.documentView = grid
     scroll.translatesAutoresizingMaskIntoConstraints = false
     let view = NSBox()
