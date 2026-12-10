@@ -171,7 +171,6 @@ final class TreeTable: NSTableView {
 final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
     var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
-    var inset: CGFloat = 0    // space kept at both ends of a text that is cut
     // Read-only status: plain text, no capsule. A capsule always means "you can click this".
     enum Status { case dot, detail }   // dot: colored dot before the text. detail: "·" before the text.
     var status: Status?
@@ -193,9 +192,6 @@ final class PillButton: NSButton {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineBreakMode = .byTruncatingMiddle
-        style.firstLineHeadIndent = inset
-        style.headIndent = inset
-        style.tailIndent = -inset
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let title = NSMutableAttributedString(string: text ?? "", attributes: [
             .font: font,
@@ -1140,7 +1136,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; savedSearch = nil; refresh() }
 
-    func refresh() {
+    /// `keeping`: a folder to select again in the new rows, if they show it.
+    func refresh(keeping: Int32? = nil) {
         guard let ix = index else { return }
         pending?.cancel()
         let q = field.stringValue
@@ -1173,6 +1170,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             matchRows = []
             updatePills()
             if table.selectedRow < 0 && !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+            if let i = rows.firstIndex(where: { $0.node == keeping }) { select(i) }
             refreshPathBar()
             return
         }
@@ -1201,7 +1199,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 self.matchInfo = (hits, "matches · \(String(format: "%.0f", ms)) ms")
                 self.matchRows = r.indices.filter { r[$0].matched }
                 self.showEmpty(hits > 0 ? nil : name)
-                let first = self.matchRows.first ?? 0
+                let first = self.rows.firstIndex { $0.node == keeping } ?? self.matchRows.first ?? 0
                 if hits > 0 {
                     self.table.selectRowIndexes([first], byExtendingSelection: false)
                     self.table.scrollRowToVisible(first)
@@ -1609,7 +1607,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         if let search = savedSearch, field.stringValue.isEmpty {
             field.stringValue = search   // the search that found the folder comes back
             savedSearch = nil
-            refresh()
+            refresh(keeping: node)
             return
         }
         refresh()
@@ -1656,7 +1654,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         case #selector(NSResponder.moveLeft(_:)): return (browsing || field.stringValue.isEmpty) && arrow(-1)
         case #selector(NSResponder.moveRight(_:)): return (browsing || field.stringValue.isEmpty) && arrow(1)
         case #selector(NSResponder.cancelOperation(_:)):
-            if field.stringValue.isEmpty && !limits.isActive && deniedFilter == nil { exitFocus() }
+            // Leaving the focus puts the earlier search back: the same key press must not clear it.
+            if focus != 0 && field.stringValue.isEmpty && !limits.isActive && deniedFilter == nil {
+                exitFocus()
+                return true
+            }
             clearSearch()
             return true
         default: return false
