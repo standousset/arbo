@@ -250,12 +250,12 @@ final class Index {
 
     /// The tree from `top`: home is read completely, the folders on the way to home show one level,
     /// all other folders wait until the user opens them. `explored`: paths that the user opened before.
-    static func scanDisk(top: String = "/", home: String, explored: Set<String> = [],
+    static func scanDisk(top: String = "/", home: String, explored: Set<String> = [], cancel: CancelFlag? = nil,
                          progress: ((Int, String) -> Void)? = nil) -> Index {
         let inHome = Set(explored.filter { $0.hasPrefix(home + "/") }.map { String($0.dropFirst(home.count + 1)) })
-        let content = scan(rootPath: home, explored: inHome, progress: progress)
+        let content = scan(rootPath: home, explored: inHome, cancel: cancel, progress: progress)
 
-        var ix = scan(rootPath: top, rootName: top, isHome: false, shallow: true)
+        var ix = scan(rootPath: top, rootName: top, isHome: false, shallow: true, cancel: cancel)
         var node: Int32 = 0
         var path = top
         var above: Set<Int32> = []
@@ -265,19 +265,34 @@ final class Index {
             path = join(path, step)
             guard let next = ix.child(of: node, named: step) else { return content }   // not expected
             node = next
-            let part = i == steps.count - 1 ? content : scan(rootPath: path, isHome: false, shallow: true)
+            let part = i == steps.count - 1 ? content : scan(rootPath: path, isHome: false, shallow: true, cancel: cancel)
             ix = ix.adding(part, at: node)
         }
         ix.homeNode = node
         ix.aboveHome = above
 
-        for p in explored.sorted(by: { $0.count < $1.count }) {
+        return ix.reading(explored, cancel: cancel)
+    }
+
+    /// The paths among `paths` that are in the tree and not read yet, parents first.
+    func unread(among paths: Set<String>) -> [String] {
+        paths.sorted { $0.count < $1.count }.filter { path in node(at: path).map { unexplored[Int($0)] } ?? false }
+    }
+
+    /// A copy of this index with these folders read.
+    func reading(_ paths: Set<String>, cancel: CancelFlag? = nil) -> Index {
+        var ix = self
+        for p in paths.sorted(by: { $0.count < $1.count }) {   // a parent first, then the folders inside it
+            if cancel?.isSet == true { break }
             if let n = ix.node(at: p), ix.unexplored[Int(n)] {
-                ix = ix.adding(scan(rootPath: p, isHome: false), at: n)
+                ix = ix.adding(Index.scan(rootPath: p, isHome: false, cancel: cancel), at: n)
             }
         }
         return ix
     }
+
+    /// The node of `other` with the same path as node `n` here. Node numbers differ between two scans.
+    func node(_ n: Int32, in other: Index) -> Int32? { other.node(at: path(of: n)) }
 
     private func child(of n: Int32, named name: String) -> Int32? {
         var c = firstChild[Int(n)]
@@ -347,7 +362,9 @@ final class Index {
         ix.aboveHome = Set(get(Int32.self))
         let blocked = get(Int.self)
         ix.parent = get(Int32.self); ix.firstChild = get(Int32.self); ix.nextSibling = get(Int32.self)
-        ix.isDir = get(Bool.self); ix.denied = get(Bool.self); ix.macBlocked = get(Bool.self); ix.unexplored = get(Bool.self)
+        // Read as bytes: a Bool with a value other than 0 or 1 is not safe.
+        func flags() -> [Bool] { get(UInt8.self).map { $0 != 0 } }
+        ix.isDir = flags(); ix.denied = flags(); ix.macBlocked = flags(); ix.unexplored = flags()
         ix.nameOff = get(UInt32.self); ix.lowOff = get(UInt32.self); ix.names = get(UInt8.self); ix.lower = get(UInt8.self)
         ix.fileCount = get(Int32.self); ix.size = get(Int64.self)
         let n = ix.count
@@ -355,10 +372,25 @@ final class Index {
               [ix.firstChild.count, ix.nextSibling.count, ix.isDir.count, ix.denied.count, ix.macBlocked.count,
                ix.unexplored.count, ix.nameOff.count, ix.lowOff.count, ix.fileCount.count, ix.size.count].allSatisfy({ $0 == n })
         else { return nil }
+        guard ix.isConsistent(), ix.aboveHome.allSatisfy({ $0 >= 0 && $0 < n }) else { return nil }
         ix.rootError = marks[0]; ix.homeNode = marks[1]
         ix.deniedCount = blocked[0]; ix.macBlockedCount = blocked[1]
         ix.markPartial()
         return ix
+    }
+
+    /// True when each link and name position stays inside the arrays: damaged values must not stop the app.
+    private func isConsistent() -> Bool {
+        guard parent[0] == -1, nameOff[0] == 0, lowOff[0] == 0 else { return false }
+        for i in 0..<count {
+            if i > 0 && (parent[i] < 0 || parent[i] >= i) { return false }
+            // A child or a next sibling has a larger number: no link can make a loop.
+            for link in [firstChild[i], nextSibling[i]] where link != -1 && (link <= i || link >= count) { return false }
+            let nextName = i + 1 < count ? Int(nameOff[i + 1]) : names.count
+            let nextLow = i + 1 < count ? Int(lowOff[i + 1]) : lower.count
+            if Int(nameOff[i]) > nextName || Int(lowOff[i]) >= nextLow { return false }
+        }
+        return true
     }
 
     // MARK: Explore

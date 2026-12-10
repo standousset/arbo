@@ -170,6 +170,7 @@ func selftest() -> Bool {
         print("FAIL: list of unread folders"); ok = false
     }
     for n in all.unread(below: 0) { all = all.adding(Index.scan(rootPath: all.path(of: n), isHome: false), at: n) }
+    if !all.unread(below: 0).isEmpty || all.partial[0] { print("FAIL: scan all leaves unread folders"); ok = false }
     // The saved index comes back the same, and a damaged file is refused.
     let file = URL(fileURLWithPath: root + "/saved/index.bin")
     let before = Index.scanDisk(top: home, home: home + "/Users/me")
@@ -182,7 +183,26 @@ func selftest() -> Bool {
     } else { print("FAIL: saved index does not load"); ok = false }
     try! Data(contentsOf: file).dropLast(3).write(to: file)
     if Index.load(from: file) != nil { print("FAIL: damaged index loads"); ok = false }
-    if !all.unread(below: 0).isEmpty || all.partial[0] { print("FAIL: scan all leaves unread folders"); ok = false }
+    // A damaged value inside an array of the right size is refused too.
+    try! before.save(to: file)
+    var bytes = try! Data(contentsOf: file)
+    let at = bytes.range(of: before.parent.withUnsafeBytes { Data($0) })!.lowerBound + 4
+    bytes.replaceSubrange(at..<at + 4, with: [0xFF, 0xFF, 0xFF, 0x7F])
+    try! bytes.write(to: file)
+    if Index.load(from: file) != nil { print("FAIL: index with a damaged parent loads"); ok = false }
+    // The swap after an update: folders opened meanwhile are read, and nodes are found by path.
+    let library = home + "/Users/me/Library"
+    let after = Index.scanDisk(top: home, home: home + "/Users/me")
+    if after.unread(among: [library, home + "/gone"]) != [library] { print("FAIL: folders to read before the swap"); ok = false }
+    let filled = after.reading([library])
+    if !filled.unread(among: [library]).isEmpty || filled.match("x.txt").hits != 1 { print("FAIL: reading before the swap"); ok = false }
+    touch("home/Users/me/aaa/new.txt")   // shifts the node numbers
+    let rescanned = Index.scanDisk(top: home, home: home + "/Users/me", explored: [home + "/Users/other"])
+    let wider = filled.reading([home + "/Users/other"])
+    let theirs = (0..<Int32(wider.count)).first { wider.name(of: $0) == "theirs.txt" }
+    if let theirs, let moved = wider.node(theirs, in: rescanned) {
+        if moved == theirs || rescanned.path(of: moved) != wider.path(of: theirs) { print("FAIL: node found at another path"); ok = false }
+    } else { print("FAIL: node not found after the swap"); ok = false }
     try! fm.removeItem(atPath: home)
 
     print(ok ? "PASS" : "FAILED")
