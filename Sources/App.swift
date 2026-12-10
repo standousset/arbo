@@ -254,7 +254,7 @@ final class CrumbButton: NSButton {
     }
 }
 
-final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate, NSToolbarDelegate {
+final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate, NSToolbarDelegate {
     let window: NSWindow
     let field = NSSearchField()
     let caseButton = NSButton(title: "Aa", target: nil, action: nil)   // match case on / off
@@ -329,10 +329,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     /// The items of the Scan button, according to what can be done now.
     func updateScanAll() {
         let items = scanAllButton.itemArray   // title, Refresh, line, rest of home, rest of disk
-        stopButton.isHidden = batchCancel == nil
-        scanAllButton.isHidden = batchCancel != nil
+        stopButton.isHidden = batchCancel == nil && !updating
+        scanAllButton.isHidden = !stopButton.isHidden
+        stopButton.toolTip = updating ? "Stop the update. The saved list stays."
+            : "Stop the scan. The folders already read stay."
         guard let ix = index, batchCancel == nil, !stopping, items.count == 5 else { scanAllButton.isEnabled = false; return }
-        items[1].isEnabled = exploring.isEmpty   // a refresh now would read a folder a second time
+        items[1].isEnabled = exploring.isEmpty && !updating   // a refresh now would read a folder a second time
         items[3].isEnabled = !ix.unread(below: ix.homeNode).isEmpty
         items[4].isEnabled = !ix.unread(below: 0).isEmpty
         scanAllButton.isEnabled = items[1].isEnabled || items[3].isEnabled || items[4].isEnabled
@@ -347,7 +349,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             setPill(itemsPill, nil); setPill(matchesPill, nil); setPill(macPill, nil); setPill(adminPill, nil)
             return
         }
-        if exploring.isEmpty {
+        if updating {
+            setPill(statePill, "Updating…", .systemOrange)
+        } else if stale && exploring.isEmpty {
+            setPill(statePill, "Not updated", .systemGray)
+        } else if exploring.isEmpty {
             setPill(statePill, "Ready", .systemGreen)
         } else {
             setPill(statePill, "Scanning…", .systemOrange)
@@ -428,6 +434,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var explored = Set<String>()   // paths of the on-request folders that the user opened
     var exploring = Set<Int32>()
     var generation = 0             // a new scan makes older results useless
+    var updating = false           // the saved index is shown while a new scan runs
+    var updateCancel: CancelFlag?
+    var stale = false              // the update was stopped: the tree is the saved one
+    var byHand = Set<String>()     // folders opened one by one: only these are remembered after quit
+    static let savedIndex = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("local.ls-app/index.bin")
     var batch: [String] = []       // folders still to read, by "Scan All" or after a "Rescan"
     var batchTotal = 0
     var batchCancel: CancelFlag?   // not nil while the batch runs
@@ -449,6 +461,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var activeQuery = ""
     var pending: DispatchWorkItem?
     let queue = DispatchQueue(label: "ls.search", qos: .userInteractive)
+    private let saveQueue = DispatchQueue(label: "ls.save", qos: .utility)
     let minQueryLength = 2
 
     override init() {
@@ -1061,7 +1074,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     @objc func rescan() {
-        guard index != nil, exploring.isEmpty else { return }   // a scan is already running
+        guard index != nil, exploring.isEmpty, !updating else { return }   // a scan is already running
         startScan(root: NSHomeDirectory())
     }
 
@@ -1070,6 +1083,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         focus = 0
         index = nil
         generation += 1
+        updating = false
+        stale = false
+        updateCancel?.isSet = true
         exploring = []
         batch = []
         batchCancel?.isSet = true
@@ -1090,30 +1106,128 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         // Home first, so that the tree comes quickly. The other folders follow, one at a time.
         let wanted = explored.filter { $0.hasPrefix(root + "/") }
         let outside = explored.subtracting(wanted).sorted { $0.count < $1.count }   // parents first
+        let current = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ix = Index.scanDisk(home: root, explored: wanted) { found, folder in
                 DispatchQueue.main.async { self?.showScanProgress(found, folder) }
             }
             DispatchQueue.main.async {
-                self?.index = ix
-                self?.spinner.stopAnimation(nil)
-                self?.scanView.isHidden = true
-                self?.expanded.formUnion(ix.aboveHome.subtracting([0]))   // show home, open
-                self?.expanded.insert(ix.homeNode)
-                self?.focus = self?.focusPath.flatMap { ix.node(at: $0) } ?? 0
-                self?.focusPath = nil
-                self?.refresh()
-                if let self, let i = self.rows.firstIndex(where: { $0.node == ix.homeNode }) { self.select(i) }
-                if !outside.isEmpty { self?.startBatch(outside) }
+                guard let self, self.generation == current else { return }
+                self.spinner.stopAnimation(nil)
+                self.scanView.isHidden = true
+                self.showFirst(ix)
+                if !outside.isEmpty { self.startBatch(outside) }
+                self.saveIndex()
             }
         }
+    }
+
+    private func showFirst(_ ix: Index) {
+        index = ix
+        expanded.formUnion(ix.aboveHome.subtracting([0]))   // show home, open
+        expanded.insert(ix.homeNode)
+        focus = focusPath.flatMap { ix.node(at: $0) } ?? 0
+        focusPath = nil
+        refresh()
+        if let i = rows.firstIndex(where: { $0.node == ix.homeNode }) { select(i) }
+    }
+
+    /// At launch: the saved index shows at once, and a new scan replaces it. Without one, a first scan.
+    func launch() {
+        let home = NSHomeDirectory()
+        byHand = Set(UserDefaults.standard.stringArray(forKey: "explored") ?? [])
+        explored = byHand
+        guard let saved = Index.load(from: Controller.savedIndex), saved.path(of: saved.homeNode) == home else {
+            startScan(root: home)
+            return
+        }
+        scanView.isHidden = true
+        updating = true
+        showFirst(saved)
+        update(home: home)
+    }
+
+    /// Scan again behind the tree that is shown, with the folders opened before.
+    private func update(home: String) {
+        let current = generation, opened = explored, cancel = CancelFlag()
+        updateCancel = cancel
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ix = Index.scanDisk(home: home, explored: opened, cancel: cancel) { found, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.updating, !cancel.isSet, self.exploring.isEmpty else { return }
+                    self.setPill(self.statePill, "Updating · \(found.grouped)", .systemOrange)
+                }
+            }
+            DispatchQueue.main.async { self?.finishUpdate(ix, current, cancel) }
+        }
+    }
+
+    /// Folders opened while the scan ran are read before the swap, so that they do not close.
+    private func finishUpdate(_ ix: Index, _ current: Int, _ cancel: CancelFlag) {
+        guard generation == current, !cancel.isSet else { return }
+        let missing = ix.unread(among: explored)
+        if missing.isEmpty { replaceIndex(ix); return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let more = ix.reading(Set(missing), cancel: cancel)
+            DispatchQueue.main.async { self?.finishUpdate(more, current, cancel) }
+        }
+    }
+
+    /// Node numbers change with a new scan: what is open, focused, selected and at the top
+    /// of the list is found again by path.
+    private func replaceIndex(_ ix: Index) {
+        guard let old = index else { return }
+        table.menu?.cancelTracking()   // its commands are for a line of the old tree
+        let find: (Int32) -> Int32? = { old.node($0, in: ix) }
+        let row = table.selectedRow
+        let selected = row >= 0 && row < rows.count ? find(rows[row].node) : nil
+        let topRow = table.rows(in: table.visibleRect).location
+        let top = topRow >= 0 && topRow < rows.count ? find(rows[topRow].node) : nil
+        let offset = top == nil ? 0 : table.visibleRect.minY - table.rect(ofRow: topRow).minY
+        let flipped = Set(toggled.compactMap(find))
+        generation += 1   // drops the folders being read on the old index
+        updating = false
+        exploring = []
+        stopping = false
+        expanded = Set(expanded.compactMap(find))
+        focus = focus == 0 ? 0 : find(focus) ?? 0
+        index = ix
+        rows = []   // they hold old node numbers, and a search fills them later
+        matchRows = []
+        matchInfo = nil
+        activeVis = nil
+        toggled = []
+        sticky.isHidden = true
+        sticky.lines = []
+        table.reloadData()
+        refresh(keeping: selected, toggled: flipped) { [weak self] in
+            guard let self, let i = self.rows.firstIndex(where: { $0.node == top }) else { return }
+            self.table.scroll(NSPoint(x: 0, y: self.table.rect(ofRow: i).minY + offset))
+        }
+        saveIndex()
+    }
+
+    /// `wait`: at quit, the file must be complete before the process ends.
+    func saveIndex(wait: Bool = false) {
+        UserDefaults.standard.set(Array(byHand), forKey: "explored")   // also during a scan
+        guard let ix = index else { return }
+        let notKept = explored.subtracting(byHand)   // read by "Read the Rest": not saved
+        let write = DispatchWorkItem {
+            do { try ix.forgetting(notKept).save(to: Controller.savedIndex) } catch { NSLog("ls: index not saved: %@", "\(error)") }
+        }
+        saveQueue.async(execute: write)
+        if wait { write.wait() }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        !updating || ![#selector(rescan), #selector(scanAllHome), #selector(scanAllDisk)].contains(item.action)
     }
 
     @objc func scanAllHome() { if let ix = index { scanAll(below: ix.homeNode) } }
     @objc func scanAllDisk() { scanAll(below: 0) }
 
     private func scanAll(below top: Int32) {
-        guard let ix = index, batchCancel == nil, !stopping else { return }
+        guard let ix = index, batchCancel == nil, !stopping, !updating else { return }
         startBatch(ix.unread(below: top).map { ix.path(of: $0) })
     }
 
@@ -1140,6 +1254,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     /// The folder being read stays unread. The folders read before it stay.
     @objc func stopScanAll() {
+        if updating {   // the saved tree stays
+            updateCancel?.isSet = true
+            updating = false
+            stale = true
+            updatePills()
+            return
+        }
         if batchCancel != nil, let n = batchNode, exploring.contains(n) { stopping = true }
         batchCancel?.isSet = true
         batchCancel = nil
@@ -1152,6 +1273,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard let ix = index, exploring.insert(node).inserted else { return }
         let path = ix.path(of: node), name = ix.name(of: node), current = generation
         let newPath = explored.insert(path).inserted
+        if !inBatch { byHand.insert(path) }
         let cancel = inBatch ? batchCancel : nil
         updateScanAll()
         if let row = rows.firstIndex(where: { $0.node == node }) {
@@ -1255,7 +1377,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; savedSearch = nil; refresh() }
 
     /// `keeping`: a folder to select again in the new rows, if they show it.
-    func refresh(keeping: Int32? = nil) {
+    /// `toggled`: folders opened or closed by hand, to keep. `done`: called when the new rows are in place.
+    func refresh(keeping: Int32? = nil, toggled kept: Set<Int32> = [], done: (() -> Void)? = nil) {
         guard let ix = index else { return }
         pending?.cancel()
         let q = field.stringValue
@@ -1265,14 +1388,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             activeQuery = ""
             activeLimits = Limits()
             activeVis = vis
-            toggled = []
-            rows = ix.rows(matches: vis, expanded: [], order: order, showHidden: showHidden)
+            toggled = kept
+            rows = ix.rows(matches: vis, expanded: [], toggled: kept, order: order, showHidden: showHidden)
             table.reloadData()
             matchInfo = (hits, "denied folders")
             matchRows = rows.indices.filter { rows[$0].matched }
             if !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
             updatePills()
             refreshPathBar()
+            done?()
             return
         }
         let lim = limits
@@ -1290,6 +1414,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             if table.selectedRow < 0 && !rows.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
             if let i = rows.firstIndex(where: { $0.node == keeping }) { select(i) }
             refreshPathBar()
+            done?()
             return
         }
         let t0 = DispatchTime.now()
@@ -1302,7 +1427,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         var item: DispatchWorkItem!
         item = DispatchWorkItem { [weak self] in
             let (vis, hits) = ix.match(name, caseSensitive: cs, wholeWord: ww, showHidden: sh, folders: only, limits: lim, under: top)
-            let r = ix.rows(matches: vis, expanded: [], order: ord, showHidden: sh, root: top)
+            let r = ix.rows(matches: vis, expanded: [], toggled: kept, order: ord, showHidden: sh, root: top)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
             DispatchQueue.main.async {
                 guard let self, !item.isCancelled else { return }
@@ -1311,7 +1436,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 self.activeCase = cs
                 self.activeWord = ww
                 self.activeVis = vis
-                self.toggled = []
+                self.toggled = kept
                 self.rows = hits > 0 ? r : []
                 self.table.reloadData()
                 self.matchInfo = (hits, "matches · \(String(format: "%.0f", ms)) ms")
@@ -1324,6 +1449,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 }
                 self.updatePills()
                 self.refreshPathBar()
+                done?()
             }
         }
         pending = item
@@ -1917,9 +2043,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = Controller()
         buildMenu()
-        controller.startScan(root: NSHomeDirectory())
+        controller.launch()
         controller.show()
     }
+
+    func applicationWillTerminate(_ notification: Notification) { controller.saveIndex(wait: true) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
