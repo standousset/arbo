@@ -298,6 +298,69 @@ final class Index {
         return n
     }
 
+    // MARK: Disk copy
+
+    private static let magic: UInt64 = 0x3158_4449_534C   // "LSIDX1": change it when the format changes
+
+    /// Writes the index to `file`. Only this user can read it: it holds file names.
+    func save(to file: URL) throws {
+        var data = Data()
+        func put<T>(_ array: [T]) {
+            var bytes = UInt64(array.count * MemoryLayout<T>.stride)
+            withUnsafeBytes(of: &bytes) { data.append(contentsOf: $0) }
+            array.withUnsafeBytes { data.append(contentsOf: $0) }
+        }
+        put([Index.magic]); put(Array(rootPath.utf8))
+        put([rootError, homeNode]); put(Array(aboveHome))
+        put([deniedCount, macBlockedCount])
+        put(parent); put(firstChild); put(nextSibling)
+        put(isDir); put(denied); put(macBlocked); put(unexplored)
+        put(nameOff); put(lowOff); put(names); put(lower)
+        put(fileCount); put(size)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try data.write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    /// The index saved in `file`. nil when there is none, or when it is damaged or from another format.
+    static func load(from file: URL) -> Index? {
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+        var at = 0
+        var damaged = false
+        func get<T>(_: T.Type) -> [T] {
+            guard !damaged, data.count - at >= 8 else { damaged = true; return [] }
+            let bytes = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: UInt64.self) }
+            at += 8
+            guard bytes <= UInt64(data.count - at), Int(bytes) % MemoryLayout<T>.stride == 0 else { damaged = true; return [] }
+            let n = Int(bytes) / MemoryLayout<T>.stride
+            let array = [T](unsafeUninitializedCapacity: n) { buffer, count in
+                data.copyBytes(to: UnsafeMutableRawBufferPointer(buffer), from: at..<at + Int(bytes))
+                count = n
+            }
+            at += Int(bytes)
+            return array
+        }
+        guard get(UInt64.self) == [magic] else { return nil }
+        let ix = Index(rootPath: String(decoding: get(UInt8.self), as: UTF8.self))
+        let marks = get(Int32.self)
+        ix.aboveHome = Set(get(Int32.self))
+        let blocked = get(Int.self)
+        ix.parent = get(Int32.self); ix.firstChild = get(Int32.self); ix.nextSibling = get(Int32.self)
+        ix.isDir = get(Bool.self); ix.denied = get(Bool.self); ix.macBlocked = get(Bool.self); ix.unexplored = get(Bool.self)
+        ix.nameOff = get(UInt32.self); ix.lowOff = get(UInt32.self); ix.names = get(UInt8.self); ix.lower = get(UInt8.self)
+        ix.fileCount = get(Int32.self); ix.size = get(Int64.self)
+        let n = ix.count
+        guard !damaged, at == data.count, n > 0, marks.count == 2, blocked.count == 2, marks[1] >= 0, marks[1] < n,
+              [ix.firstChild.count, ix.nextSibling.count, ix.isDir.count, ix.denied.count, ix.macBlocked.count,
+               ix.unexplored.count, ix.nameOff.count, ix.lowOff.count, ix.fileCount.count, ix.size.count].allSatisfy({ $0 == n })
+        else { return nil }
+        ix.rootError = marks[0]; ix.homeNode = marks[1]
+        ix.deniedCount = blocked[0]; ix.macBlockedCount = blocked[1]
+        ix.markPartial()
+        return ix
+    }
+
     // MARK: Explore
 
     /// A copy of this index with the content of `folder` (scanned on its own) under `node`.

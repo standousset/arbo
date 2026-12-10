@@ -170,6 +170,18 @@ func selftest() -> Bool {
         print("FAIL: list of unread folders"); ok = false
     }
     for n in all.unread(below: 0) { all = all.adding(Index.scan(rootPath: all.path(of: n), isHome: false), at: n) }
+    // The saved index comes back the same, and a damaged file is refused.
+    let file = URL(fileURLWithPath: root + "/saved/index.bin")
+    let before = Index.scanDisk(top: home, home: home + "/Users/me")
+    try! before.save(to: file)
+    if let back = Index.load(from: file) {
+        if back.rootPath != before.rootPath || back.homeNode != before.homeNode || back.aboveHome != before.aboveHome
+            || back.parent != before.parent || back.names != before.names || back.size != before.size
+            || back.fileCount != before.fileCount || back.unexplored != before.unexplored || back.partial != before.partial
+            || back.match("mine").hits != before.match("mine").hits { print("FAIL: saved index differs"); ok = false }
+    } else { print("FAIL: saved index does not load"); ok = false }
+    try! Data(contentsOf: file).dropLast(3).write(to: file)
+    if Index.load(from: file) != nil { print("FAIL: damaged index loads"); ok = false }
     if !all.unread(below: 0).isEmpty || all.partial[0] { print("FAIL: scan all leaves unread folders"); ok = false }
     try! fm.removeItem(atPath: home)
 
