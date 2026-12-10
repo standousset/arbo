@@ -449,3 +449,93 @@ func grantAccess() -> Bool {
         panel.directoryURL = URL(fileURLWithPath: "/")
     }
 }
+
+/// The first page: the user chooses what the scan reads, in addition to home.
+final class ScanChoiceView: NSView {
+    /// Folders of home that wait by default. One line can stand for more than one folder.
+    private static let choices: [(title: String, note: String, folders: [String])] = [
+        ("Desktop", "macOS asks for permission", ["Desktop"]),
+        ("Documents", "macOS asks for permission", ["Documents"]),
+        ("Downloads", "macOS asks for permission", ["Downloads"]),
+        ("Pictures, Music, TV", "macOS asks for permission", ["Pictures", "Music", "Movies/TV"]),
+        ("Library", "Large, slower", ["Library"]),
+    ]
+    /// All the folders that a line of this page can add.
+    static let folders = Set(choices.flatMap { $0.folders })
+
+    private var boxes: [NSButton] = []
+    private let disk = NSButton(checkboxWithTitle: "Whole disk", target: nil, action: nil)
+    private let onStart: (Set<String>, Bool) -> Void
+    private let onCancel: (() -> Void)?
+
+    /// `selected`: folders (paths from home) checked at the start. `onCancel`: nil on the first page.
+    init(selected: Set<String>, onStart: @escaping (Set<String>, Bool) -> Void, onCancel: (() -> Void)?) {
+        self.onStart = onStart
+        self.onCancel = onCancel
+        super.init(frame: .zero)
+
+        func note(_ text: String) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .secondaryLabelColor
+            return label
+        }
+        /// A line of the tree: `level` folders deep.
+        func line(_ box: NSButton, _ level: Int) -> NSView {
+            let row = NSStackView(views: [box])
+            row.edgeInsets.left = CGFloat(level) * 22
+            return row
+        }
+        let home = NSButton(checkboxWithTitle: "Home folder", target: nil, action: nil)
+        home.state = .on
+        home.isEnabled = false
+        // The disk contains home, and home contains the other folders.
+        var rows: [[NSView]] = [[line(disk, 0), note("Slowest. This time only")],
+                                [line(home, 1), note("Always read")]]
+        for choice in ScanChoiceView.choices {
+            let box = NSButton(checkboxWithTitle: choice.title, target: nil, action: nil)
+            box.state = choice.folders.contains(where: selected.contains) ? .on : .off
+            boxes.append(box)
+            rows.append([line(box, 2), note(choice.note)])
+        }
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 10
+        grid.columnSpacing = 16
+        grid.yPlacement = .center
+
+        let title = NSTextField(labelWithString: "What should Arbo read?")
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        let start = NSButton(title: "Start Scan", target: self, action: #selector(startScan))
+        start.keyEquivalent = "\r"
+        var buttons: [NSView] = [start]
+        if onCancel != nil {
+            let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelChoice))
+            cancel.keyEquivalent = "\u{1b}"
+            buttons.insert(cancel, at: 0)
+        }
+        let block = NSStackView(views: [title, grid, NSStackView(views: buttons),
+                                        note("You can read the other folders later, one at a time.")])
+        block.orientation = .vertical
+        block.alignment = .centerX
+        block.spacing = 18
+        block.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(block)
+        NSLayoutConstraint.activate([
+            block.centerXAnchor.constraint(equalTo: centerXAnchor),
+            block.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {   // hides the tree below
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
+
+    @objc private func startScan() {
+        let folders = zip(ScanChoiceView.choices, boxes).filter { $0.1.state == .on }.flatMap { $0.0.folders }
+        onStart(Set(folders), disk.state == .on)
+    }
+
+    @objc private func cancelChoice() { onCancel?() }
+}

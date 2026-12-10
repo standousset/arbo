@@ -281,6 +281,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     let emptyNote = NSTextField(wrappingLabelWithString: "")    // what the search did not look at
     let emptyActions = NSStackView()                            // ways to get results
     let scanView = NSView()                       // shown over the tree while scanning
+    private var choicePage: ScanChoiceView?       // shown over both, before a scan
     let spinner = NSProgressIndicator()
     let titleLabel = NSTextField(labelWithString: "Scanning your home folder")   // the rest of the disk is read on demand
     let counterLabel = NSTextField(labelWithString: "0")       // items found so far
@@ -333,7 +334,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         updateCrumbs()
         updateChips()
         guard let ix = index else {
-            setPill(statePill, "Scanning…", .systemOrange)
+            // The first page: no scan runs yet.
+            setPill(statePill, choicePage == nil ? "Scanning…" : nil, .systemOrange)
             setPill(itemsPill, nil); setPill(matchesPill, nil); setPill(macPill, nil); setPill(adminPill, nil)
             return
         }
@@ -821,6 +823,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             item.visibilityPriority = .high   // without room, the text size goes to the overflow menu first
         default: return nil
         }
+        hideOnChoicePage(item)   // the items can be made after the page is up
         return item
     }
 
@@ -1060,11 +1063,55 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     }
 
     @objc func rescan() {
-        guard index != nil, exploring.isEmpty, !updating else { return }   // a scan is already running
+        guard choicePage == nil, index != nil, exploring.isEmpty, !updating else { return }   // a scan is already running
         startScan(root: userHome)
     }
 
-    func startScan(root: String) {
+    /// The page where the user chooses what to scan. `canCancel`: a tree is behind it.
+    private func showChoicePage(canCancel: Bool) {
+        let home = userHome + "/"
+        let selected = Set(byHand.filter { $0.hasPrefix(home) }.map { String($0.dropFirst(home.count)) })
+        let page = ScanChoiceView(selected: selected, onStart: { [weak self] folders, wholeDisk in
+            self?.startChosenScan(folders, wholeDisk: wholeDisk)
+        }, onCancel: canCancel ? { [weak self] in self?.closeChoicePage() } : nil)
+        // The page takes the whole window: none of the controls around the tree acts on it.
+        window.makeFirstResponder(nil)   // no typing in the query line behind the page
+        page.frame = window.contentView!.bounds
+        page.autoresizingMask = [.width, .height]
+        window.contentView?.addSubview(page)
+        choicePage = page
+        window.toolbar?.items.forEach(hideOnChoicePage)
+        updatePills()
+    }
+
+    private func closeChoicePage() {
+        choicePage?.removeFromSuperview()   // else its buttons keep Return and Escape
+        choicePage = nil
+        window.toolbar?.items.forEach(hideOnChoicePage)
+    }
+
+    /// The toolbar stays: hidden and then shown again as a whole, its items came back faded.
+    private func hideOnChoicePage(_ item: NSToolbarItem) {
+        if #available(macOS 15, *) { item.isHidden = choicePage != nil }
+        else { item.view?.isHidden = choicePage != nil }
+    }
+
+    private func startChosenScan(_ folders: Set<String>, wholeDisk: Bool) {
+        closeChoicePage()
+        let paths = { (names: Set<String>) in Set(names.map { userHome + "/" + $0 }) }
+        let off = paths(ScanChoiceView.folders.subtracting(folders))
+        byHand = byHand.subtracting(off).union(paths(folders))
+        explored = explored.subtracting(off).union(paths(folders))
+        UserDefaults.standard.set(true, forKey: "chosen")
+        startScan(root: userHome, wholeDisk: wholeDisk)
+    }
+
+    @objc func chooseScan() {
+        guard choicePage == nil, index != nil, exploring.isEmpty, !updating else { return }
+        showChoicePage(canCancel: true)
+    }
+
+    func startScan(root: String, wholeDisk: Bool = false) {
         if let ix = index, focus != 0 { focusPath = ix.path(of: focus) }
         focus = 0
         index = nil
@@ -1102,7 +1149,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                 self.spinner.stopAnimation(nil)
                 self.scanView.isHidden = true
                 self.showFirst(ix)
-                if !outside.isEmpty { self.startBatch(outside) }
+                if wholeDisk { self.scanAll(below: 0) }   // the folders of `outside` are part of it
+                else if !outside.isEmpty { self.startBatch(outside) }
                 self.saveIndex()
             }
         }
@@ -1126,7 +1174,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         byHand = Set(UserDefaults.standard.stringArray(forKey: "explored") ?? [])
         explored = byHand
         guard let saved = Index.load(from: Controller.savedIndex), saved.path(of: saved.homeNode) == home else {
-            startScan(root: home)
+            scanView.isHidden = true
+            if UserDefaults.standard.bool(forKey: "chosen") { startScan(root: home) }
+            else { showChoicePage(canCancel: false) }
             return
         }
         scanView.isHidden = true
@@ -1208,7 +1258,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        !updating || ![#selector(rescan), #selector(scanAllHome), #selector(scanAllDisk)].contains(item.action)
+        !updating || ![#selector(rescan), #selector(chooseScan), #selector(scanAllHome), #selector(scanAllDisk)].contains(item.action)
     }
 
     @objc func scanAllHome() { if let ix = index { scanAll(below: ix.homeNode) } }
@@ -2046,7 +2096,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let rescan = NSMenuItem(title: "Refresh", action: #selector(Controller.rescan), keyEquivalent: "r")
         rescan.target = controller
         appMenu.addItem(rescan)
-        for (title, action) in [("Read the Rest of ~", #selector(Controller.scanAllHome)),
+        for (title, action) in [("Choose What to Scan…", #selector(Controller.chooseScan)),
+                                ("Read the Rest of ~", #selector(Controller.scanAllHome)),
                                 ("Read the Rest of the Disk", #selector(Controller.scanAllDisk))] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = controller
