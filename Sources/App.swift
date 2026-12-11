@@ -469,6 +469,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     let legendButton = NSButton(title: "", target: nil, action: nil)
     let legend = legendPanel()
     var legendMonitor: Any?
+    private var mutedToolTips: [(NSView, String)] = []   // while the legend is open
     var expanded = Set<Int32>()
     var activeVis: [UInt8]?        // marks of the current results, nil in the plain tree
     var toggled = Set<Int32>()     // folders opened or closed by hand in the results
@@ -968,15 +969,33 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     /// No row tooltips while the legend is open.
     private func rowToolTip(_ text: String?) -> String? { legend.isHidden ? text : nil }
 
+    /// Takes away the tooltips of `view` and its subviews, and keeps them for later.
+    /// The rows are not here: `rowToolTip` does the same for them.
+    private func muteToolTips(in view: NSView) {
+        if view === legend || view === table || view === sticky || view === legendButton { return }
+        if let text = view.toolTip {
+            mutedToolTips.append((view, text))
+            view.toolTip = nil
+        }
+        view.subviews.forEach(muteToolTips)
+    }
+
     /// Show or hide the legend. A click elsewhere or the Escape key closes it.
     @objc func toggleLegend() {
         if let monitor = legendMonitor { NSEvent.removeMonitor(monitor); legendMonitor = nil }
         legend.isHidden.toggle()
         // The rows under the legend would still show their tooltips on top of it.
-        let visible = table.rows(in: table.visibleRect)
-        table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<NSMaxRange(visible)),
-                         columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+        var kept = IndexSet()   // also the rows that the table prepared outside the visible area
+        table.enumerateAvailableRowViews { _, row in kept.insert(row) }
+        table.reloadData(forRowIndexes: kept, columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
         updateSticky(force: true)
+        // The path line, the filter chips and the other controls under the legend.
+        if legend.isHidden {
+            for (view, text) in mutedToolTips where view.toolTip == nil { view.toolTip = text }
+            mutedToolTips = []
+        } else if let content = window.contentView {
+            muteToolTips(in: content)
+        }
         guard !legend.isHidden else { return }
         legendMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
@@ -1952,7 +1971,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     }
 
     private func deniedReason(_ node: Int32, in ix: Index, capital: Bool = true) -> String {
-        let reason = isProtected(node, in: ix) ? "protected by macOS"
+        let reason = isProtected(node, in: ix) ? "blocked by macOS (system protection)"
             : ix.macBlocked[Int(node)] ? "blocked by macOS" : "no permission"
         return capital ? reason.prefix(1).uppercased() + reason.dropFirst() : reason
     }

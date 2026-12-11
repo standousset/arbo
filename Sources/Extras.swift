@@ -77,7 +77,7 @@ func legendPanel() -> NSView {
           [(icon(Symbols.file, .secondaryLabelColor), "File", nil),
            (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file", nil)],
           [(icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS",
-            "Privacy protection. Full Disk Access, in System Settings, opens most of these folders. Some system folders stay closed."),
+            "Privacy protection. Full Disk Access, in System Settings, opens most of these folders. System protection keeps some system folders closed."),
            (icon(Symbols.deniedFolder, .systemGray), "No permission",
             "File permissions, often only “root” can read. Full Disk Access or an administrator account do not change this.")]]),
         ("Signs",
