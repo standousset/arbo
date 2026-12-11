@@ -66,15 +66,15 @@ func legendPanel() -> NSView {
         stack.spacing = 4
         return stack
     }
-    // Icons: the reading status of folders, then files and hidden items, then the closed folders, which have
+    // Icons: folders by reading status and hidden folders, then files, then the closed folders, which have
     // an explanation. The disk icon needs no words.
     let sections: [(title: String, groups: [[(NSView, String, String?)]])] = [
         ("Icons",
          [[(icon(Symbols.folder, .systemBlue), "Fully read", nil),
            (icon(Symbols.partialFolder, .systemBlue), "Partly read", nil),
-           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet", nil)],
+           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet", nil),
+           (icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)", nil)],
           [(icon(Symbols.file, .secondaryLabelColor), "File", nil),
-           (icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)", nil),
            (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file", nil)],
           [(icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS",
             "Privacy protection. Full Disk Access, in System Settings, opens most of these folders. Some system folders stay closed."),
