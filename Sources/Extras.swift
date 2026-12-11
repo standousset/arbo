@@ -64,7 +64,7 @@ func legendPanel() -> NSView {
            (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file")],
           [(icon(Symbols.partialFolder, .systemBlue), "Partly read"),
            (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet"),
-           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS (⏎ opens Settings)"),
+           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS (⏎ opens Settings, if one can help)"),
            (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")]]),
         ("Signs",
          [[(sign("≥"), "Minimum value, partial count"), (sign("?"), "Unknown value")]]),

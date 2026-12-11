@@ -1603,7 +1603,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             let atLeast = isPartial ? "≥ " : ""
             cell.toolTip = isPartial ? missingText(r.node) : nil
             if ix.denied[n] || ix.unexplored[n] {
-                cell.toolTip = ix.denied[n] ? (ix.macBlocked[n] ? "Unknown: blocked by macOS" : "Unknown: needs administrator")
+                cell.toolTip = ix.denied[n] ? "Unknown: " + deniedReason(r.node, in: ix, capital: false)
                     : "Unknown: not read yet. Press ⏎ to read this folder."
                 cell.total.stringValue = "?"   // blocked or not read: the value is not known
             } else if key == "size" {
@@ -1640,10 +1640,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         cell.chevron.image = (isDir && !isDenied && !isFocusRoot(r.node)) ? (r.open ? Symbols.chevronDown : Symbols.chevronRight) : nil
         let name = r.node == ix.homeNode ? "~" : ix.name(of: r.node)
         let hidden = name.hasPrefix(".")
-        let isMac = isDenied && ix.macBlocked[Int(r.node)]
         (cell.icon.image, cell.icon.contentTintColor) = icon(of: r.node, in: ix, hidden: hidden)
         cell.icon.alphaValue = (hidden && !isDenied) ? hiddenIconAlpha : 1   // hidden items are dimmed, blocked ones are not
-        cell.toolTip = isDenied ? (isMac ? "Blocked by macOS" : "Needs administrator")
+        cell.toolTip = isDenied ? deniedReason(r.node, in: ix)
             : ix.unexplored[Int(r.node)] ? "Not read yet. Press ⏎ to read this folder."
             : ix.partial[Int(r.node)] ? missingText(r.node) : nil
         let scanning = exploring.contains(r.node)
@@ -1763,7 +1762,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                 add(r.open ? "Close Folder" : "Open Folder", #selector(toggleSelected),
                     r.open ? "←" : "→")
             }
-            if ix.macBlocked[n] {
+            if ix.macBlocked[n] && !isProtected(r.node, in: ix) {
                 add("Open Privacy Settings…", #selector(reveal), "⏎")
             } else {
                 add("Show in Finder", #selector(reveal), "⏎")
@@ -1775,7 +1774,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         }
         if focus != 0 { add("Exit Focus", #selector(exitFocus), "esc") }
         if ix.denied[n] {   // why the folder is closed
-            let why = NSMenuItem(title: ix.macBlocked[n] ? "Blocked by macOS" : "Needs administrator",
+            let why = NSMenuItem(title: deniedReason(r.node, in: ix),
                                  action: nil, keyEquivalent: "")   // no action: shown dimmed
             menu.insertItem(why, at: 0)
             menu.insertItem(.separator(), at: 1)
@@ -1935,14 +1934,30 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         toggle(rows[row].node)
     }
 
+    /// A system folder that System Integrity Protection closes: no setting and no account opens it.
+    /// The flag alone is not enough: some restricted folders outside /System/Library open with Full Disk Access.
+    private func isProtected(_ node: Int32, in ix: Index) -> Bool {
+        guard ix.macBlocked[Int(node)] else { return false }
+        let path = ix.path(of: node)
+        var info = stat()
+        return path.hasPrefix("/System/Library/") && lstat(path, &info) == 0 && info.st_flags & UInt32(SF_RESTRICTED) != 0
+    }
+
+    private func deniedReason(_ node: Int32, in ix: Index, capital: Bool = true) -> String {
+        let reason = isProtected(node, in: ix) ? "protected by macOS"
+            : ix.macBlocked[Int(node)] ? "blocked by macOS" : "needs administrator"
+        return capital ? reason.prefix(1).uppercased() + reason.dropFirst() : reason
+    }
+
     func openPrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
             NSWorkspace.shared.open(url)
         }
     }
 
     /// Enter, or double-click on a file: show the item in Finder.
     /// For a folder blocked by macOS, open the privacy settings to give access.
+    /// A folder protected by macOS has no such setting: it is shown in Finder like any other item.
     @objc func reveal() {
         guard let ix = index else { return }
         let row = table.selectedRow
@@ -1951,7 +1966,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             explore(rows[row].node)
             return
         }
-        if ix.macBlocked[Int(rows[row].node)] {
+        if ix.macBlocked[Int(rows[row].node)] && !isProtected(rows[row].node, in: ix) {
             openPrivacySettings()
             return
         }
