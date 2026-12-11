@@ -56,30 +56,27 @@ func legendPanel() -> NSView {
         label.textColor = .secondaryLabelColor
         return label
     }
-    /// A name, and below it a longer explanation in small grey text.
-    func entry(_ name: String, _ subtitle: String?) -> NSView {
+    /// A name, and an (i) after it which gives a longer explanation when the pointer stays on it.
+    func entry(_ name: String, _ help: String?) -> NSView {
         let title = NSTextField(labelWithString: name)
-        guard let subtitle else { return title }
-        let detail = NSTextField(wrappingLabelWithString: subtitle)
-        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        detail.textColor = .secondaryLabelColor
-        detail.isSelectable = false
-        detail.preferredMaxLayoutWidth = 260
-        let stack = NSStackView(views: [title, detail])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
+        guard let help else { return title }
+        let info = icon(NSImage(systemSymbolName: "info.circle", accessibilityDescription: help), .secondaryLabelColor)
+        info.toolTip = help
+        let stack = NSStackView(views: [title, info])
+        stack.spacing = 4
         return stack
     }
-    // Icons: hidden items, then the reading status from partial to blocked. The disk, folder and file icons
-    // need no words.
+    // Icons: the reading status of folders, then files and hidden items, then the closed folders, which have
+    // an explanation. The disk icon needs no words.
     let sections: [(title: String, groups: [[(NSView, String, String?)]])] = [
         ("Icons",
-         [[(icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)", nil),
+         [[(icon(Symbols.folder, .systemBlue), "Fully read", nil),
+           (icon(Symbols.partialFolder, .systemBlue), "Partly read", nil),
+           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet", nil)],
+          [(icon(Symbols.file, .secondaryLabelColor), "File", nil),
+           (icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)", nil),
            (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file", nil)],
-          [(icon(Symbols.partialFolder, .systemBlue), "Partly read", nil),
-           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet", nil),
-           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS",
+          [(icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS",
             "Privacy protection. Full Disk Access, in System Settings, opens most of these folders. Some system folders stay closed."),
            (icon(Symbols.deniedFolder, .systemGray), "No permission",
             "File permissions, often only “root” can read. Full Disk Access or an administrator account do not change this.")]]),
@@ -102,7 +99,6 @@ func legendPanel() -> NSView {
         for (n, group) in section.groups.enumerated() {
             for (i, item) in group.enumerated() {
                 let row = grid.addRow(with: [item.0, entry(item.1, item.2)])
-                if item.2 != nil { row.yPlacement = .top }   // the icon stays next to the name
                 if n > 0 && i == 0 { row.topPadding = 6 }
             }
         }

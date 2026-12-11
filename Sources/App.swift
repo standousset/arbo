@@ -38,7 +38,7 @@ enum Symbols {
     static let chevronRight = make("chevron.right", size: 9, weight: .bold)
     static let chevronDown = make("chevron.down", size: 9, weight: .bold)
     static let folder = make("folder.fill", size: 13)
-    static let hiddenFolder = make("folder.fill", size: 13)
+    static let hiddenFolder = make("folder", size: 13)
     static let file = make("document.fill", size: 13)
     static let hiddenFile = make("document", size: 13)
     static let deniedFolder = make("hand.raised.fill", size: 13)
@@ -965,10 +965,18 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         updateSticky(force: true)
     }
 
+    /// No row tooltips while the legend is open.
+    private func rowToolTip(_ text: String?) -> String? { legend.isHidden ? text : nil }
+
     /// Show or hide the legend. A click elsewhere or the Escape key closes it.
     @objc func toggleLegend() {
         if let monitor = legendMonitor { NSEvent.removeMonitor(monitor); legendMonitor = nil }
         legend.isHidden.toggle()
+        // The rows under the legend would still show their tooltips on top of it.
+        let visible = table.rows(in: table.visibleRect)
+        table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<NSMaxRange(visible)),
+                         columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+        updateSticky(force: true)
         guard !legend.isHidden else { return }
         legendMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
@@ -1601,10 +1609,10 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             cell.chevron.symbolConfiguration = .init(pointSize: 9 * TextSize.scale, weight: .bold)
             let isPartial = ix.partial[n] && !ix.denied[n] && !ix.unexplored[n]
             let atLeast = isPartial ? "≥ " : ""
-            cell.toolTip = isPartial ? missingText(r.node) : nil
+            cell.toolTip = isPartial ? rowToolTip(missingText(r.node)) : nil
             if ix.denied[n] || ix.unexplored[n] {
-                cell.toolTip = ix.denied[n] ? "Unknown: " + deniedReason(r.node, in: ix, capital: false)
-                    : "Unknown: not read yet. Press ⏎ to read this folder."
+                cell.toolTip = rowToolTip(ix.denied[n] ? "Unknown: " + deniedReason(r.node, in: ix, capital: false)
+                    : "Unknown: not read yet. Press ⏎ to read this folder.")
                 cell.total.stringValue = "?"   // blocked or not read: the value is not known
             } else if key == "size" {
                 cell.total.stringValue = atLeast + ix.size[n].formatted(.byteCount(style: .file, spellsOutZero: false))
@@ -1642,9 +1650,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let hidden = name.hasPrefix(".")
         (cell.icon.image, cell.icon.contentTintColor) = icon(of: r.node, in: ix, hidden: hidden)
         cell.icon.alphaValue = (hidden && !isDenied) ? hiddenIconAlpha : 1   // hidden items are dimmed, blocked ones are not
-        cell.toolTip = isDenied ? deniedReason(r.node, in: ix)
+        cell.toolTip = rowToolTip(isDenied ? deniedReason(r.node, in: ix)
             : ix.unexplored[Int(r.node)] ? "Not read yet. Press ⏎ to read this folder."
-            : ix.partial[Int(r.node)] ? missingText(r.node) : nil
+            : ix.partial[Int(r.node)] ? missingText(r.node) : nil)
         let scanning = exploring.contains(r.node)
         cell.icon.isHidden = scanning
         if scanning { cell.spinner.startAnimation(nil) } else { cell.spinner.stopAnimation(nil) }
