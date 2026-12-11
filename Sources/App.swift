@@ -166,7 +166,6 @@ final class TreeTable: NSTableView {
     }
 }
 
-/// A small rounded label. It is a button so that the blocked-folder pills can be clicked.
 /// The filter field. The match count is at its right end: the typed text stops before it.
 final class FilterField: NSSearchField {
     static let countWidth: CGFloat = 150
@@ -178,6 +177,7 @@ final class FilterField: NSSearchField {
     }
 }
 
+/// A small rounded label. It is a button so that the blocked-folder pills can be clicked.
 final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
     var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
@@ -389,7 +389,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         pill.setAccessibilityLabel(full)
     }
 
-    /// "12 / 3,598 matches · 41 ms": position of the selected match, total, time.
+    /// "12 / 3,598 matches": position of the selected match and total.
     func matchPillText() -> String? {
         guard deniedFilter == nil, let m = matchInfo else { return nil }   // the filter pill has the count
         let i = lowerBound(table.selectedRow)
@@ -1551,12 +1551,22 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         }
     }
 
+    /// A result that the user chose (list or arrow keys) stays selected, with its folders open.
     @objc func clearSearch() {
+        let inList = window.firstResponder === table
+        let row = table.selectedRow
+        var kept: Int32?
+        if let ix = index, matchInfo != nil, inList || browsing, row >= 0, row < rows.count {
+            kept = rows[row].node
+            var p = ix.parent[Int(rows[row].node)]
+            while p > 0 { expanded.insert(p); p = ix.parent[Int(p)] }
+            expanded.remove(0)   // for the root, the set means "closed"
+        }
         field.stringValue = ""
         deniedFilter = nil
         resetFilters()
-        refresh()
-        window.makeFirstResponder(field)
+        refresh(keeping: kept)
+        if !inList { window.makeFirstResponder(field) }
     }
 
     // MARK: Table
@@ -1872,9 +1882,17 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         focus = node
         toggled = []
         table.deselectAll(nil)
-        refresh()
-        if activeVis == nil, let i = rows.firstIndex(where: { $0.node == old }) { select(i) }
         window.makeFirstResponder(table)
+        refreshFocused(keeping: old)
+    }
+
+    /// Show the rows of a new focus. With no result the list is hidden, so the keys (Escape) go to the field.
+    private func refreshFocused(keeping: Int32? = nil, noResult: (() -> Void)? = nil) {
+        refresh(keeping: keeping) { [weak self] in
+            guard let self, self.rows.isEmpty else { return }
+            self.window.makeFirstResponder(self.field)
+            noResult?()
+        }
     }
 
     private func isFocusRoot(_ node: Int32) -> Bool { focus != 0 && node == focus }
@@ -1882,17 +1900,20 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     @objc func focusSelected() {
         let row = table.selectedRow
         guard row >= 0, row < rows.count else { return }
+        let foundByName = activeVis != nil && rows[row].matched && !field.stringValue.isEmpty
         focus = rows[row].node
         deniedFilter = nil       // the search and the filters stay, inside the folder
         toggled = []
         table.deselectAll(nil)
         table.scroll(NSPoint(x: 0, y: -(table.headerView?.frame.height ?? 0)))   // the first row, below the header
         window.makeFirstResponder(table)
-        // No result: the list is hidden, so the keys (Escape) go to the field.
-        refresh { [weak self] in
-            guard let self, self.rows.isEmpty else { return }
-            self.window.makeFirstResponder(self.field)
-        }
+        // The folder itself was the result, and nothing inside it is: show its content.
+        refreshFocused(noResult: !foundByName ? nil : { [weak self] in
+            guard let self else { return }
+            self.field.stringValue = ""
+            self.window.makeFirstResponder(self.table)
+            self.refreshFocused()
+        })
     }
 
     /// Full tree again, with the folder that was focused selected.
