@@ -38,7 +38,7 @@ enum Symbols {
     static let chevronRight = make("chevron.right", size: 9, weight: .bold)
     static let chevronDown = make("chevron.down", size: 9, weight: .bold)
     static let folder = make("folder.fill", size: 13)
-    static let hiddenFolder = make("folder", size: 13)
+    static let hiddenFolder = make("folder.fill", size: 13)
     static let file = make("document.fill", size: 13)
     static let hiddenFile = make("document", size: 13)
     static let deniedFolder = make("hand.raised.fill", size: 13)
@@ -380,7 +380,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     private func setDeniedPill(_ pill: PillButton, mac: Bool, count: Int) {
         let on = deniedFilter == mac
         let color: NSColor = mac ? .systemRed : .systemGray
-        let label = mac ? "blocked by macOS" : count == 1 ? "needs administrator" : "need administrator"
+        let label = mac ? "blocked by macOS" : "no permission"
         // In a narrow window the icon and the number stay, and the words go to the help text.
         let full = "\(count.grouped) \(label)"
         pill.set(count == 0 && !on ? nil : (narrow ? count.grouped : full) + (on ? " ✕" : ""), on ? color : nil,
@@ -946,7 +946,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         if let text = FilterPanel.sizeTitle(limits) { chip(text, tag: 0) }
         if let text = FilterPanel.filesTitle(limits) { chip(text, tag: 1) }
         if let only = onlyFolders { chip(only ? "Folders only" : "Files only", tag: 2) }
-        if let mac = deniedFilter { chip(mac ? "Blocked by macOS" : "Needs administrator", tag: 3, opens: false) }
+        if let mac = deniedFilter { chip(mac ? "Blocked by macOS" : "No permission", tag: 3, opens: false) }
         layoutTop()
     }
 
@@ -1945,7 +1945,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     private func deniedReason(_ node: Int32, in ix: Index, capital: Bool = true) -> String {
         let reason = isProtected(node, in: ix) ? "protected by macOS"
-            : ix.macBlocked[Int(node)] ? "blocked by macOS" : "needs administrator"
+            : ix.macBlocked[Int(node)] ? "blocked by macOS" : "no permission"
         return capital ? reason.prefix(1).uppercased() + reason.dropFirst() : reason
     }
 

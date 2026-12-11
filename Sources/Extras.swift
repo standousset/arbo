@@ -56,22 +56,39 @@ func legendPanel() -> NSView {
         label.textColor = .secondaryLabelColor
         return label
     }
+    /// A name, and below it a longer explanation in small grey text.
+    func entry(_ name: String, _ subtitle: String?) -> NSView {
+        let title = NSTextField(labelWithString: name)
+        guard let subtitle else { return title }
+        let detail = NSTextField(wrappingLabelWithString: subtitle)
+        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        detail.textColor = .secondaryLabelColor
+        detail.isSelectable = false
+        detail.preferredMaxLayoutWidth = 260
+        let stack = NSStackView(views: [title, detail])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        return stack
+    }
     // Icons: hidden items, then the reading status from partial to blocked. The disk, folder and file icons
     // need no words.
-    let sections: [(title: String, groups: [[(NSView, String)]])] = [
+    let sections: [(title: String, groups: [[(NSView, String, String?)]])] = [
         ("Icons",
-         [[(icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)"),
-           (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file")],
-          [(icon(Symbols.partialFolder, .systemBlue), "Partly read"),
-           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet"),
-           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS (⏎ opens Settings, if one can help)"),
-           (icon(Symbols.deniedFolder, .systemGray), "Needs administrator")]]),
+         [[(icon(Symbols.hiddenFolder, .systemBlue, alpha: hiddenIconAlpha), "Hidden folder (name starts with “.”)", nil),
+           (icon(Symbols.hiddenFile, .secondaryLabelColor, alpha: hiddenIconAlpha), "Hidden file", nil)],
+          [(icon(Symbols.partialFolder, .systemBlue), "Partly read", nil),
+           (icon(Symbols.unexploredFolder, .systemOrange), "Not read yet", nil),
+           (icon(Symbols.deniedFolder, .systemRed), "Blocked by macOS",
+            "Privacy protection. Full Disk Access, in System Settings, opens most of these folders. Some system folders stay closed."),
+           (icon(Symbols.deniedFolder, .systemGray), "No permission",
+            "File permissions, often only “root” can read. Full Disk Access or an administrator account do not change this.")]]),
         ("Signs",
-         [[(sign("≥"), "Minimum value, partial count"), (sign("?"), "Unknown value")]]),
+         [[(sign("≥"), "Minimum value, partial count", nil), (sign("?"), "Unknown value", nil)]]),
         ("Keys",
-         [[(sign("↑↓"), "Move"), (sign("←→"), "Close, open"), (sign("2×click"), "Focus on a folder"),
-           (sign("esc"), "Exit focus, clear the search"), (sign("⏎"), "Read the folder, or show in Finder"),
-           (sign("⌘C"), "Copy the path")]]),
+         [[(sign("↑↓"), "Move", nil), (sign("←→"), "Close, open", nil), (sign("2×click"), "Focus on a folder", nil),
+           (sign("esc"), "Exit focus, clear the search", nil), (sign("⏎"), "Read the folder, or show in Finder", nil),
+           (sign("⌘C"), "Copy the path", nil)]]),
     ]
     let grid = NSGridView()
     for section in sections {
@@ -83,8 +100,9 @@ func legendPanel() -> NSView {
         header.cell(at: 0).xPlacement = .leading
         if grid.numberOfRows > 1 { header.topPadding = 8 }
         for (n, group) in section.groups.enumerated() {
-            for (i, entry) in group.enumerated() {
-                let row = grid.addRow(with: [entry.0, NSTextField(labelWithString: entry.1)])
+            for (i, item) in group.enumerated() {
+                let row = grid.addRow(with: [item.0, entry(item.1, item.2)])
+                if item.2 != nil { row.yPlacement = .top }   // the icon stays next to the name
                 if n > 0 && i == 0 { row.topPadding = 6 }
             }
         }
