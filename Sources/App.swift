@@ -445,7 +445,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     var index: Index?
     var focus: Int32 = 0           // folder shown as the top of the tree, 0: the full tree
-    var savedSearch: String?       // the search typed before the focus, put back when the focus ends
     var focusPath: String?         // kept while a new scan changes the node numbers
     var explored = Set<String>()   // paths of the on-request folders that the user opened
     var exploring = Set<Int32>()
@@ -629,7 +628,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
         table.onArrow = { [weak self] in self?.arrow($0) ?? false }
         table.onReturn = { [weak self] in self?.reveal() }
-        table.onEscape = { [weak self] in self?.exitFocus() }
+        table.onEscape = { [weak self] in self?.escape() }
         table.onMove = { [weak self] d in
             guard let self, self.matchInfo != nil else { return false }   // plain tree: normal row by row
             self.move(d)
@@ -1432,7 +1431,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     @objc func queryChanged() { deniedFilter = nil; refresh() }
 
-    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; savedSearch = nil; refresh() }
+    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; refresh() }
 
     /// `keeping`: a folder to select again in the new rows, if they show it.
     /// `toggled`: folders opened or closed by hand, to keep. `done`: called when the new rows are in place.
@@ -1536,11 +1535,20 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             buttons.append(NSButton(title: "Any size, any files", target: self, action: #selector(clearLimits)))
         }
         if focus != 0 {
-            buttons.append(NSButton(title: "Exit focus", target: self, action: #selector(exitFocus)))
+            buttons.append(NSButton(title: "Exit focus  esc", target: self, action: #selector(exitFocus)))
         }
-        buttons.append(NSButton(title: "Clear search  esc", target: self, action: #selector(clearSearch)))
+        buttons.append(NSButton(title: focus != 0 ? "Clear search" : "Clear search  esc", target: self, action: #selector(clearSearch)))
         emptyActions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         buttons.forEach { emptyActions.addArrangedSubview($0) }
+    }
+
+    /// Escape: leave the focus first. The next one clears the search and the filters.
+    func escape() {
+        if focus != 0 {
+            exitFocus()
+        } else if !field.stringValue.isEmpty || filtering || deniedFilter != nil {
+            clearSearch()
+        }
     }
 
     @objc func clearSearch() {
@@ -1874,17 +1882,17 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     @objc func focusSelected() {
         let row = table.selectedRow
         guard row >= 0, row < rows.count else { return }
-        let typed = field.stringValue
-        if focus == 0 { savedSearch = typed.isEmpty ? nil : typed } else if !typed.isEmpty { savedSearch = typed }
         focus = rows[row].node
-        deniedFilter = nil
-        field.stringValue = ""   // show the content of the folder, not the search that found it
-        resetFilters()
+        deniedFilter = nil       // the search and the filters stay, inside the folder
         toggled = []
         table.deselectAll(nil)
-        refresh()
         table.scroll(NSPoint(x: 0, y: -(table.headerView?.frame.height ?? 0)))   // the first row, below the header
         window.makeFirstResponder(table)
+        // No result: the list is hidden, so the keys (Escape) go to the field.
+        refresh { [weak self] in
+            guard let self, self.rows.isEmpty else { return }
+            self.window.makeFirstResponder(self.field)
+        }
     }
 
     /// Full tree again, with the folder that was focused selected.
@@ -1897,14 +1905,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         while p > 0 { expanded.insert(p); p = ix.parent[Int(p)] }
         expanded.insert(node)
         table.deselectAll(nil)
-        if let search = savedSearch, field.stringValue.isEmpty {
-            field.stringValue = search   // the search that found the folder comes back
-            savedSearch = nil
-            refresh(keeping: node)
-            return
-        }
-        refresh()
-        if activeVis == nil, let i = rows.firstIndex(where: { $0.node == node }) { select(i) }
+        refresh(keeping: node)
     }
 
     @objc func toggleSelected() {
@@ -1947,12 +1948,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         case #selector(NSResponder.moveLeft(_:)): return (browsing || field.stringValue.isEmpty) && arrow(-1)
         case #selector(NSResponder.moveRight(_:)): return (browsing || field.stringValue.isEmpty) && arrow(1)
         case #selector(NSResponder.cancelOperation(_:)):
-            // Leaving the focus puts the earlier search back: the same key press must not clear it.
-            if focus != 0 && field.stringValue.isEmpty && !filtering && deniedFilter == nil {
-                exitFocus()
-                return true
-            }
-            clearSearch()
+            escape()
             return true
         default: return false
         }
