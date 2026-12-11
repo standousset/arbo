@@ -22,7 +22,7 @@ At the first start, you select the folders that Arbo reads. You can read the oth
 
 ![The first page, where you select what Arbo reads](docs/start.png)
 
-Arbo saves its index, which contains file names, in `~/Library/Caches/local.ls-app/`. It does not list the names inside `node_modules` and `.git` folders.
+Arbo saves its index, which contains file names, in `~/Library/Caches/io.github.standousset.arbo/`. It does not list the names inside `node_modules` and `.git` folders.
 
 ## Install
 
@@ -52,7 +52,7 @@ The app is then in `build/Arbo.app`.
 ```
 
 ```bash
-build/Arbo.app/Contents/MacOS/ls --selftest
+build/Arbo.app/Contents/MacOS/Arbo --selftest
 ```
 
 ## License

@@ -454,7 +454,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     var stale = false              // the update was stopped: the tree is the saved one
     var byHand = Set<String>()     // folders opened one by one: only these are remembered after quit
     static let savedIndex = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("local.ls-app/index.bin")
+        .appendingPathComponent("io.github.standousset.arbo/index.bin")
     var batch: [String] = []       // folders still to read, by "Scan All" or after a "Rescan"
     var batchTotal = 0
     var batchCancel: CancelFlag?   // not nil while the batch runs
@@ -476,8 +476,8 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     var order = Order.name
     var activeQuery = ""
     var pending: DispatchWorkItem?
-    let queue = DispatchQueue(label: "ls.search", qos: .userInteractive)
-    private let saveQueue = DispatchQueue(label: "ls.save", qos: .utility)
+    let queue = DispatchQueue(label: "arbo.search", qos: .userInteractive)
+    private let saveQueue = DispatchQueue(label: "arbo.save", qos: .utility)
     let minQueryLength = 2
 
     override init() {
@@ -489,13 +489,13 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
-        let toolbar = NSToolbar(identifier: "ls.toolbar")
+        let toolbar = NSToolbar(identifier: "arbo.toolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         window.toolbarStyle = .unified   // taller than the compact style
-        window.setFrameAutosaveName("ls.main")
+        window.setFrameAutosaveName("arbo.main")
 
         let content = window.contentView!
         let w = content.bounds.width, h = content.bounds.height
@@ -1298,7 +1298,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         guard let ix = index else { return }
         let notKept = explored.subtracting(byHand)   // read by "Read the Rest": not saved
         let write = DispatchWorkItem {
-            do { try ix.forgetting(notKept).save(to: Controller.savedIndex) } catch { NSLog("ls: index not saved: %@", "\(error)") }
+            do { try ix.forgetting(notKept).save(to: Controller.savedIndex) } catch { NSLog("arbo: index not saved: %@", "\(error)") }
         }
         saveQueue.async(execute: write)
         if wait { write.wait() }

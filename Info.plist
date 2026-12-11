@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>ls</string>
-    <key>CFBundleIdentifier</key><string>local.ls-app</string>
+    <key>CFBundleExecutable</key><string>Arbo</string>
+    <key>CFBundleIdentifier</key><string>io.github.standousset.arbo</string>
     <key>CFBundleName</key><string>Arbo</string>
     <key>CFBundleDisplayName</key><string>Arbo</string>
     <key>CFBundlePackageType</key><string>APPL</string>

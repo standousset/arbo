@@ -456,7 +456,7 @@ func grantAccess() -> Bool {
             do {
                 let data = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
                 UserDefaults.standard.set(data, forKey: key)
-            } catch { NSLog("ls: access not saved: %@", "\(error)") }
+            } catch { NSLog("arbo: access not saved: %@", "\(error)") }
             return true
         }
         panel.message = "This folder is too small: Arbo must also read your home folder. Select the disk, then click “Give Access”."

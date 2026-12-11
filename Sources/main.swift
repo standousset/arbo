@@ -1,13 +1,13 @@
 import AppKit
 
 // Command line modes, for tests and speed checks. No window.
-//   ls --selftest          check the search on a small temporary tree
-//   ls --bench [folder]    time the scan and some searches (default: home folder)
+//   Arbo --selftest        check the search on a small temporary tree
+//   Arbo --bench [folder]    time the scan and some searches (default: home folder)
 
 func selftest() -> Bool {
     let fm = FileManager.default
     let tmp = ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()
-    let root = (tmp as NSString).appendingPathComponent("ls-selftest-\(getpid())")
+    let root = (tmp as NSString).appendingPathComponent("arbo-selftest-\(getpid())")
     try? fm.removeItem(atPath: root)
     func touch(_ p: String) {
         let full = root + "/" + p
