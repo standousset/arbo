@@ -167,6 +167,17 @@ final class TreeTable: NSTableView {
 }
 
 /// A small rounded label. It is a button so that the blocked-folder pills can be clicked.
+/// The filter field. The match count is at its right end: the typed text stops before it.
+final class FilterField: NSSearchField {
+    static let countWidth: CGFloat = 150
+
+    override var searchTextBounds: NSRect {
+        var rect = super.searchTextBounds
+        rect.size.width -= Self.countWidth
+        return rect
+    }
+}
+
 final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
     var passthrough = false   // true: mouse clicks go to the view below (used inside table rows)
@@ -255,7 +266,7 @@ final class CrumbButton: NSButton {
 
 final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate, NSToolbarDelegate {
     let window: NSWindow
-    let field = NSSearchField()
+    let field = FilterField()
     var caseSensitive = false
     var wholeWord = false
     /// true: only folders in the results. false: only files. nil: both.
@@ -263,7 +274,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     let filterButton = NSButton(title: "Filters", target: nil, action: nil)
     let chipsBar = NSStackView()   // one chip for each active filter
     var chipState = ""
-    let resultsBar = NSView()      // line above the tree: location on the left, match count on the right
+    let resultsBar = NSView()      // line above the tree: the location in the tree
     let wholeLabel = NSTextField(labelWithString: "Whole disk")   // location when no folder is focused
     var limits = Limits()          // size and number of files filters
     let filterPopover = NSPopover()
@@ -536,6 +547,13 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         field.action = #selector(queryChanged)
         field.sendsSearchStringImmediately = true
         content.addSubview(field)
+        matchesPill.translatesAutoresizingMaskIntoConstraints = false
+        field.addSubview(matchesPill)
+        NSLayoutConstraint.activate([
+            matchesPill.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -30),   // before the clear button
+            matchesPill.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+            matchesPill.widthAnchor.constraint(lessThanOrEqualToConstant: FilterField.countWidth),
+        ])
         filterButton.bezelStyle = .rounded
         filterButton.image = Symbols.chevronDown
         filterButton.imagePosition = .imageTrailing
@@ -721,14 +739,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         crumbs.isHidden = true
         wholeLabel.font = .systemFont(ofSize: 12, weight: .medium)
         wholeLabel.textColor = .secondaryLabelColor
-        let collapse = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
-        collapse.isBordered = false
-        collapse.contentTintColor = .secondaryLabelColor
-        collapse.toolTip = "Collapse all folders (⌥⌘←)"
-        collapse.setAccessibilityLabel("Collapse all folders")
         matchesPill.status = .plain
         matchesPill.passthrough = true
-        for view in [crumbs, wholeLabel, matchesPill, collapse] as [NSView] {
+        for view in [crumbs, wholeLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             resultsBar.addSubview(view)
             view.centerYAnchor.constraint(equalTo: resultsBar.centerYAnchor).isActive = true
@@ -736,12 +749,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         content.addSubview(resultsBar)
         NSLayoutConstraint.activate([
             crumbs.leadingAnchor.constraint(equalTo: resultsBar.leadingAnchor, constant: 12),
-            crumbs.trailingAnchor.constraint(equalTo: matchesPill.leadingAnchor, constant: -8),
+            crumbs.trailingAnchor.constraint(equalTo: resultsBar.trailingAnchor, constant: -14),
             crumbs.heightAnchor.constraint(equalToConstant: 24),
             wholeLabel.leadingAnchor.constraint(equalTo: resultsBar.leadingAnchor, constant: 16),
-            matchesPill.trailingAnchor.constraint(equalTo: collapse.leadingAnchor, constant: -8),
-            collapse.trailingAnchor.constraint(equalTo: resultsBar.trailingAnchor, constant: -14),
-            collapse.widthAnchor.constraint(equalToConstant: 22),
         ])
 
         // Status of the disk. The toolbar shows it, next to the scan controls.
@@ -798,7 +808,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // The disk on the left, view settings on the right. A space between two items gives each one its own shape.
-        [.init("scan"), .flexibleSpace, .init("textSize")]
+        [.init("scan"), .flexibleSpace, .init("textSize"), .space, .init("collapse")]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -810,6 +820,17 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let item = NSToolbarItem(itemIdentifier: id)
         switch id.rawValue {
         case "textSize": item.view = sizeControl; item.label = "Text size"
+        case "collapse":
+            let button = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
+            button.bezelStyle = .texturedRounded
+            button.setAccessibilityLabel("Collapse all folders")
+            item.view = button
+            item.label = "Collapse all"
+            item.toolTip = "Collapse all folders (⌥⌘←)"
+            button.toolTip = item.toolTip
+            let menuItem = NSMenuItem(title: "Collapse All", action: #selector(collapseAll), keyEquivalent: "")
+            menuItem.target = self
+            item.menuFormRepresentation = menuItem   // used when the item is in the overflow menu
         case "scan":   // what was read, and the action that reads it again
             let line = NSBox()
             line.boxType = .separator
@@ -820,7 +841,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             stack.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 4)
             item.view = stack
             item.label = "Disk"
-            item.visibilityPriority = .high   // without room, the text size goes to the overflow menu first
+            item.visibilityPriority = .high   // without room, the view settings go to the overflow menu first
         default: return nil
         }
         hideOnChoicePage(item)   // the items can be made after the page is up
@@ -1454,7 +1475,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             done?()
             return
         }
-        let t0 = DispatchTime.now()
         let cs = caseSensitive
         let ww = wholeWord
         let only = onlyFolders
@@ -1465,7 +1485,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         item = DispatchWorkItem { [weak self] in
             let (vis, hits) = ix.match(name, caseSensitive: cs, wholeWord: ww, showHidden: sh, folders: only, limits: lim, under: top)
             let r = ix.rows(matches: vis, expanded: [], toggled: kept, order: ord, showHidden: sh, root: top)
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
             DispatchQueue.main.async {
                 guard let self, !item.isCancelled else { return }
                 self.activeQuery = name
@@ -1476,7 +1495,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                 self.toggled = kept
                 self.rows = hits > 0 ? r : []
                 self.table.reloadData()
-                self.matchInfo = (hits, "matches · \(String(format: "%.0f", ms)) ms")
+                self.matchInfo = (hits, "matches")
                 self.matchRows = r.indices.filter { r[$0].matched }
                 self.showEmpty(hits > 0 ? nil : name)
                 let first = self.rows.firstIndex { $0.node == keeping } ?? self.matchRows.first ?? 0
