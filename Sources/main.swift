@@ -239,6 +239,10 @@ func selftest() -> Bool {
     } else { print("FAIL: node not found after the swap"); ok = false }
     try! fm.removeItem(atPath: home)
 
+    for (tag, current, newer) in [("v0.2", "0.1", true), ("0.10", "0.9", true), ("1.0.1", "1.0", true), ("v1.0", "1.0.0", false),
+                                  ("0.1", "0.2", false), ("nightly", "0.1", false), ("", "0.1", false)]
+    where Update.isNewer(tag, than: current) != newer { print("FAIL: version \(tag) after \(current)"); ok = false }
+
     print(ok ? "PASS" : "FAILED")
     return ok
 }

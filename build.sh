@@ -22,6 +22,7 @@ if [[ "${1:-}" == --sandbox ]]; then
     <key>com.apple.security.app-sandbox</key><true/>
     <key>com.apple.security.files.user-selected.read-only</key><true/>
     <key>com.apple.security.files.bookmarks.app-scope</key><true/>
+    <key>com.apple.security.network.client</key><true/>
 </dict>
 </plist>
 EOF

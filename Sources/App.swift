@@ -273,6 +273,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     var onlyFolders: Bool?
     let filterButton = NSButton(title: "Filters", target: nil, action: nil)
     let chipsBar = NSStackView()   // one chip for each active filter
+    let updateButton = NSButton(title: "Update available", target: nil, action: nil)
     var chipState = ""
     let resultsBar = NSView()      // line above the tree: the location in the tree
     let wholeLabel = NSTextField(labelWithString: "Whole disk")   // location when no folder is focused
@@ -769,11 +770,21 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         pathButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         pathButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
         pathButton.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(pathButton)
+        updateButton.bezelStyle = .rounded
+        updateButton.controlSize = .small
+        updateButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        updateButton.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+        updateButton.imagePosition = .imageLeading
+        updateButton.target = self
+        updateButton.action = #selector(openUpdate)
+        updateButton.isHidden = true
+        let bottomBar = NSStackView(views: [pathButton, updateButton])   // the path takes the room that is left
+        bottomBar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(bottomBar)
         NSLayoutConstraint.activate([
-            pathButton.centerYAnchor.constraint(equalTo: content.bottomAnchor, constant: -13.5),
-            pathButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            pathButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -36),
+            bottomBar.centerYAnchor.constraint(equalTo: content.bottomAnchor, constant: -13.5),
+            bottomBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            bottomBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -36),
         ])
         window.minSize = NSSize(width: 760, height: 320)
         let bottomLine = NSBox(frame: NSRect(x: 0, y: 27, width: w, height: 1))
@@ -801,6 +812,15 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         layoutTop()
         updatePills()
     }
+
+    // MARK: Update
+
+    func showUpdate(_ version: String) {
+        updateButton.toolTip = "Version \(version.hasPrefix("v") ? String(version.dropFirst()) : version) is on GitHub. Click to open the download page."
+        updateButton.isHidden = false
+    }
+
+    @objc func openUpdate() { NSWorkspace.shared.open(Update.page) }
 
     // MARK: Toolbar
 
@@ -2160,6 +2180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         controller.launch()
         controller.show()
+        Update.check { [weak controller] version in controller?.showUpdate(version) }
     }
 
     func applicationWillTerminate(_ notification: Notification) { controller.saveIndex(wait: true) }

@@ -16,7 +16,9 @@ Arbo is a small Mac app that shows your files as a tree, with their sizes and nu
 
 ## What it reads
 
-Arbo reads file names and sizes. It does not open your files, and it sends nothing over the network.
+Arbo reads file names and sizes. It does not open your files.
+
+When it starts, at most one time each day, Arbo asks GitHub for the number of the latest version. It sends no data about your files, but GitHub sees your IP address. If a newer version exists, an "Update available" button appears at the bottom of the window. You download it yourself.
 
 At the first start, you select the folders that Arbo reads. You can read the others later.
 
