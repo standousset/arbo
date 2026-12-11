@@ -54,3 +54,7 @@ The app is then in `build/Arbo.app`.
 ```bash
 build/Arbo.app/Contents/MacOS/ls --selftest
 ```
+
+## License
+
+[MIT](LICENSE)
