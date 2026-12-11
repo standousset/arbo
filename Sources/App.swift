@@ -166,6 +166,17 @@ final class TreeTable: NSTableView {
     }
 }
 
+/// The filter field. The match count is at its right end: the typed text stops before it.
+final class FilterField: NSSearchField {
+    static let countWidth: CGFloat = 150
+
+    override var searchTextBounds: NSRect {
+        var rect = super.searchTextBounds
+        rect.size.width -= Self.countWidth
+        return rect
+    }
+}
+
 /// A small rounded label. It is a button so that the blocked-folder pills can be clicked.
 final class PillButton: NSButton {
     var fill: NSColor = .quaternaryLabelColor { didSet { needsDisplay = true } }
@@ -255,7 +266,7 @@ final class CrumbButton: NSButton {
 
 final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSMenuDelegate, NSToolbarDelegate {
     let window: NSWindow
-    let field = NSSearchField()
+    let field = FilterField()
     var caseSensitive = false
     var wholeWord = false
     /// true: only folders in the results. false: only files. nil: both.
@@ -263,7 +274,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     let filterButton = NSButton(title: "Filters", target: nil, action: nil)
     let chipsBar = NSStackView()   // one chip for each active filter
     var chipState = ""
-    let resultsBar = NSView()      // line above the tree: location on the left, match count on the right
+    let resultsBar = NSView()      // line above the tree: the location in the tree
     let wholeLabel = NSTextField(labelWithString: "Whole disk")   // location when no folder is focused
     var limits = Limits()          // size and number of files filters
     let filterPopover = NSPopover()
@@ -378,7 +389,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         pill.setAccessibilityLabel(full)
     }
 
-    /// "12 / 3,598 matches · 41 ms": position of the selected match, total, time.
+    /// "12 / 3,598 matches": position of the selected match and total.
     func matchPillText() -> String? {
         guard deniedFilter == nil, let m = matchInfo else { return nil }   // the filter pill has the count
         let i = lowerBound(table.selectedRow)
@@ -434,7 +445,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     var index: Index?
     var focus: Int32 = 0           // folder shown as the top of the tree, 0: the full tree
-    var savedSearch: String?       // the search typed before the focus, put back when the focus ends
     var focusPath: String?         // kept while a new scan changes the node numbers
     var explored = Set<String>()   // paths of the on-request folders that the user opened
     var exploring = Set<Int32>()
@@ -536,6 +546,13 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         field.action = #selector(queryChanged)
         field.sendsSearchStringImmediately = true
         content.addSubview(field)
+        matchesPill.translatesAutoresizingMaskIntoConstraints = false
+        field.addSubview(matchesPill)
+        NSLayoutConstraint.activate([
+            matchesPill.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -30),   // before the clear button
+            matchesPill.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+            matchesPill.widthAnchor.constraint(lessThanOrEqualToConstant: FilterField.countWidth),
+        ])
         filterButton.bezelStyle = .rounded
         filterButton.image = Symbols.chevronDown
         filterButton.imagePosition = .imageTrailing
@@ -611,7 +628,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
         table.onArrow = { [weak self] in self?.arrow($0) ?? false }
         table.onReturn = { [weak self] in self?.reveal() }
-        table.onEscape = { [weak self] in self?.exitFocus() }
+        table.onEscape = { [weak self] in self?.escape() }
         table.onMove = { [weak self] d in
             guard let self, self.matchInfo != nil else { return false }   // plain tree: normal row by row
             self.move(d)
@@ -721,14 +738,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         crumbs.isHidden = true
         wholeLabel.font = .systemFont(ofSize: 12, weight: .medium)
         wholeLabel.textColor = .secondaryLabelColor
-        let collapse = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
-        collapse.isBordered = false
-        collapse.contentTintColor = .secondaryLabelColor
-        collapse.toolTip = "Collapse all folders (⌥⌘←)"
-        collapse.setAccessibilityLabel("Collapse all folders")
         matchesPill.status = .plain
         matchesPill.passthrough = true
-        for view in [crumbs, wholeLabel, matchesPill, collapse] as [NSView] {
+        for view in [crumbs, wholeLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             resultsBar.addSubview(view)
             view.centerYAnchor.constraint(equalTo: resultsBar.centerYAnchor).isActive = true
@@ -736,12 +748,9 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         content.addSubview(resultsBar)
         NSLayoutConstraint.activate([
             crumbs.leadingAnchor.constraint(equalTo: resultsBar.leadingAnchor, constant: 12),
-            crumbs.trailingAnchor.constraint(equalTo: matchesPill.leadingAnchor, constant: -8),
+            crumbs.trailingAnchor.constraint(equalTo: resultsBar.trailingAnchor, constant: -14),
             crumbs.heightAnchor.constraint(equalToConstant: 24),
             wholeLabel.leadingAnchor.constraint(equalTo: resultsBar.leadingAnchor, constant: 16),
-            matchesPill.trailingAnchor.constraint(equalTo: collapse.leadingAnchor, constant: -8),
-            collapse.trailingAnchor.constraint(equalTo: resultsBar.trailingAnchor, constant: -14),
-            collapse.widthAnchor.constraint(equalToConstant: 22),
         ])
 
         // Status of the disk. The toolbar shows it, next to the scan controls.
@@ -798,7 +807,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // The disk on the left, view settings on the right. A space between two items gives each one its own shape.
-        [.init("scan"), .flexibleSpace, .init("textSize")]
+        [.init("scan"), .flexibleSpace, .init("textSize"), .space, .init("collapse")]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -810,6 +819,17 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         let item = NSToolbarItem(itemIdentifier: id)
         switch id.rawValue {
         case "textSize": item.view = sizeControl; item.label = "Text size"
+        case "collapse":
+            let button = NSButton(image: Symbols.collapse ?? NSImage(), target: self, action: #selector(collapseAll))
+            button.bezelStyle = .texturedRounded
+            button.setAccessibilityLabel("Collapse all folders")
+            item.view = button
+            item.label = "Collapse all"
+            item.toolTip = "Collapse all folders (⌥⌘←)"
+            button.toolTip = item.toolTip
+            let menuItem = NSMenuItem(title: "Collapse All", action: #selector(collapseAll), keyEquivalent: "")
+            menuItem.target = self
+            item.menuFormRepresentation = menuItem   // used when the item is in the overflow menu
         case "scan":   // what was read, and the action that reads it again
             let line = NSBox()
             line.boxType = .separator
@@ -820,7 +840,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             stack.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 4)
             item.view = stack
             item.label = "Disk"
-            item.visibilityPriority = .high   // without room, the text size goes to the overflow menu first
+            item.visibilityPriority = .high   // without room, the view settings go to the overflow menu first
         default: return nil
         }
         hideOnChoicePage(item)   // the items can be made after the page is up
@@ -1411,7 +1431,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
 
     @objc func queryChanged() { deniedFilter = nil; refresh() }
 
-    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; savedSearch = nil; refresh() }
+    func controlTextDidChange(_ obj: Notification) { browsing = false; deniedFilter = nil; refresh() }
 
     /// `keeping`: a folder to select again in the new rows, if they show it.
     /// `toggled`: folders opened or closed by hand, to keep. `done`: called when the new rows are in place.
@@ -1454,7 +1474,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             done?()
             return
         }
-        let t0 = DispatchTime.now()
         let cs = caseSensitive
         let ww = wholeWord
         let only = onlyFolders
@@ -1465,7 +1484,6 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         item = DispatchWorkItem { [weak self] in
             let (vis, hits) = ix.match(name, caseSensitive: cs, wholeWord: ww, showHidden: sh, folders: only, limits: lim, under: top)
             let r = ix.rows(matches: vis, expanded: [], toggled: kept, order: ord, showHidden: sh, root: top)
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
             DispatchQueue.main.async {
                 guard let self, !item.isCancelled else { return }
                 self.activeQuery = name
@@ -1476,7 +1494,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
                 self.toggled = kept
                 self.rows = hits > 0 ? r : []
                 self.table.reloadData()
-                self.matchInfo = (hits, "matches · \(String(format: "%.0f", ms)) ms")
+                self.matchInfo = (hits, "matches")
                 self.matchRows = r.indices.filter { r[$0].matched }
                 self.showEmpty(hits > 0 ? nil : name)
                 let first = self.rows.firstIndex { $0.node == keeping } ?? self.matchRows.first ?? 0
@@ -1517,19 +1535,38 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
             buttons.append(NSButton(title: "Any size, any files", target: self, action: #selector(clearLimits)))
         }
         if focus != 0 {
-            buttons.append(NSButton(title: "Exit focus", target: self, action: #selector(exitFocus)))
+            buttons.append(NSButton(title: "Exit focus  esc", target: self, action: #selector(exitFocus)))
         }
-        buttons.append(NSButton(title: "Clear search  esc", target: self, action: #selector(clearSearch)))
+        buttons.append(NSButton(title: focus != 0 ? "Clear search" : "Clear search  esc", target: self, action: #selector(clearSearch)))
         emptyActions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         buttons.forEach { emptyActions.addArrangedSubview($0) }
     }
 
+    /// Escape: leave the focus first. The next one clears the search and the filters.
+    func escape() {
+        if focus != 0 {
+            exitFocus()
+        } else if !field.stringValue.isEmpty || filtering || deniedFilter != nil {
+            clearSearch()
+        }
+    }
+
+    /// A result that the user chose (list or arrow keys) stays selected, with its folders open.
     @objc func clearSearch() {
+        let inList = window.firstResponder === table
+        let row = table.selectedRow
+        var kept: Int32?
+        if let ix = index, matchInfo != nil, inList || browsing, row >= 0, row < rows.count {
+            kept = rows[row].node
+            var p = ix.parent[Int(rows[row].node)]
+            while p > 0 { expanded.insert(p); p = ix.parent[Int(p)] }
+            expanded.remove(0)   // for the root, the set means "closed"
+        }
         field.stringValue = ""
         deniedFilter = nil
         resetFilters()
-        refresh()
-        window.makeFirstResponder(field)
+        refresh(keeping: kept)
+        if !inList { window.makeFirstResponder(field) }
     }
 
     // MARK: Table
@@ -1845,9 +1882,17 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         focus = node
         toggled = []
         table.deselectAll(nil)
-        refresh()
-        if activeVis == nil, let i = rows.firstIndex(where: { $0.node == old }) { select(i) }
         window.makeFirstResponder(table)
+        refreshFocused(keeping: old)
+    }
+
+    /// Show the rows of a new focus. With no result the list is hidden, so the keys (Escape) go to the field.
+    private func refreshFocused(keeping: Int32? = nil, noResult: (() -> Void)? = nil) {
+        refresh(keeping: keeping) { [weak self] in
+            guard let self, self.rows.isEmpty else { return }
+            self.window.makeFirstResponder(self.field)
+            noResult?()
+        }
     }
 
     private func isFocusRoot(_ node: Int32) -> Bool { focus != 0 && node == focus }
@@ -1855,17 +1900,20 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
     @objc func focusSelected() {
         let row = table.selectedRow
         guard row >= 0, row < rows.count else { return }
-        let typed = field.stringValue
-        if focus == 0 { savedSearch = typed.isEmpty ? nil : typed } else if !typed.isEmpty { savedSearch = typed }
+        let foundByName = activeVis != nil && rows[row].matched && !field.stringValue.isEmpty
         focus = rows[row].node
-        deniedFilter = nil
-        field.stringValue = ""   // show the content of the folder, not the search that found it
-        resetFilters()
+        deniedFilter = nil       // the search and the filters stay, inside the folder
         toggled = []
         table.deselectAll(nil)
-        refresh()
         table.scroll(NSPoint(x: 0, y: -(table.headerView?.frame.height ?? 0)))   // the first row, below the header
         window.makeFirstResponder(table)
+        // The folder itself was the result, and nothing inside it is: show its content.
+        refreshFocused(noResult: !foundByName ? nil : { [weak self] in
+            guard let self else { return }
+            self.field.stringValue = ""
+            self.window.makeFirstResponder(self.table)
+            self.refreshFocused()
+        })
     }
 
     /// Full tree again, with the folder that was focused selected.
@@ -1878,14 +1926,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         while p > 0 { expanded.insert(p); p = ix.parent[Int(p)] }
         expanded.insert(node)
         table.deselectAll(nil)
-        if let search = savedSearch, field.stringValue.isEmpty {
-            field.stringValue = search   // the search that found the folder comes back
-            savedSearch = nil
-            refresh(keeping: node)
-            return
-        }
-        refresh()
-        if activeVis == nil, let i = rows.firstIndex(where: { $0.node == node }) { select(i) }
+        refresh(keeping: node)
     }
 
     @objc func toggleSelected() {
@@ -1928,12 +1969,7 @@ final class Controller: NSObject, NSMenuItemValidation, NSTableViewDataSource, N
         case #selector(NSResponder.moveLeft(_:)): return (browsing || field.stringValue.isEmpty) && arrow(-1)
         case #selector(NSResponder.moveRight(_:)): return (browsing || field.stringValue.isEmpty) && arrow(1)
         case #selector(NSResponder.cancelOperation(_:)):
-            // Leaving the focus puts the earlier search back: the same key press must not clear it.
-            if focus != 0 && field.stringValue.isEmpty && !filtering && deniedFilter == nil {
-                exitFocus()
-                return true
-            }
-            clearSearch()
+            escape()
             return true
         default: return false
         }
